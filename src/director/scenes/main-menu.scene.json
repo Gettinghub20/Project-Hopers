@@ -1,0 +1,152 @@
+{
+  "schemaVersion": 1,
+  "id": "main-menu",
+  "title": "Main Menu · San Heredio Overlook",
+  "sceneKind": "menu",
+  "note": "Real-world San Heredio high-rise rooftop overlook behind Elias looking up at the wide high lens.",
+  "duration": 16.0,
+  "baseFov": 56,
+  "cabinEndTime": 0,
+  "heliExitTime": 0,
+  "sackOffTime": 0,
+  "hasHeli": false,
+  "initialYaw": 2.24,
+  "location": {
+    "x": -34.0,
+    "y": 24.0,
+    "z": 24.0,
+    "label": "San Heredio Rooftop Overlook"
+  },
+  "cameraDrift": {
+    "enabled": true,
+    "amp": 0.045,
+    "speed": 0.24
+  },
+  "lights": {
+    "sunIntensity": 3.1,
+    "sunColor": "#ffb272",
+    "sunAzimuth": 238,
+    "sunElevation": 16,
+    "rimIntensity": 1.95,
+    "rimColor": "#589cff",
+    "rimAzimuth": 32,
+    "hemiIntensity": 1.62
+  },
+  "postFx": {
+    "ps2Filter": "auto",
+    "fogDensityMult": 1.05,
+    "vignette": 0.48,
+    "exposure": 1.16
+  },
+  "dropOrigin": { "x": -32.2, "y": 24.0, "z": 22.0 },
+  "packStart": { "x": -32.2, "y": 24.0, "z": 22.0 },
+  "packEnd": { "x": -32.2, "y": 24.0, "z": 22.0 },
+  "packWindow": { "start": 0, "duration": 1 },
+  "shots": [],
+  "lookKeys": [[0, 0, 0, 0, 0, 0], [16, 0, 0, 0, 0, 0]],
+  "heliKeys": [[0, 0, 30, 0, 0, 0, 0], [16, 0, 30, 0, 0, 0, 0]],
+  "timeScaleKeys": [[0, 1], [16, 1]],
+  "titleCards": [],
+  "missionStamps": [],
+  "tracks": {
+    "camera": [
+      {
+        "id": "menu_cam_hero",
+        "t": 0,
+        "px": -34.65,
+        "py": 26.08,
+        "pz": 24.65,
+        "yaw": -0.452,
+        "pitch": -0.307,
+        "roll": 0.0,
+        "fov": 56,
+        "easing": "easeInOut",
+        "shake": 0,
+        "note": "Sketch Angle wide overhead framing Elias on the right third over San Heredio courtyard."
+      }
+    ],
+    "subtitles": [],
+    "timeOfDay": [
+      {
+        "id": "menu_tod_dusk",
+        "t": 0,
+        "timeOfDay": 17.75,
+        "note": "Warm low sunset golden-amber glow against dusk horizon."
+      }
+    ],
+    "weather": [
+      {
+        "id": "menu_wx_dusk",
+        "t": 0,
+        "cloudFullness": 0.56,
+        "rainIntensity": 0,
+        "lightning": 0,
+        "note": "Broken dusk cloud cover with atmospheric haze."
+      }
+    ],
+    "letterbox": [
+      {
+        "id": "menu_lb_off",
+        "t": 0,
+        "value": 0
+      }
+    ],
+    "fade": [
+      {
+        "id": "menu_fade_clear",
+        "t": 0,
+        "value": 0
+      }
+    ],
+    "soundCues": [],
+    "characterActions": [
+      {
+        "id": "menu_elias_hero",
+        "t": 0,
+        "characterId": "elias",
+        "label": "Elias Vega",
+        "variant": "elias",
+        "x": -32.2,
+        "y": 24.0,
+        "z": 22.0,
+        "yaw": 2.24,
+        "clip": "idle",
+        "visible": true,
+        "easing": "easeInOut",
+        "fingerCurl": { "left": 0.28, "right": 0.24 },
+        "headLookAt": {
+          "enabled": true,
+          "target": "camera",
+          "eyeWeight": 0.72,
+          "headTilt": -0.06
+        },
+        "breathing": {
+          "enabled": true,
+          "intensity": 1.0,
+          "weightShift": 0.85
+        },
+        "pose": {
+          "pelvis": [0.02, -0.08, -0.03],
+          "spine_01": [0.03, 0.04, 0.02],
+          "spine_02": [0.02, 0.04, 0.02],
+          "spine_03": [-0.02, 0.06, 0.01],
+          "clavicle_l": [0, 0, -0.04],
+          "arm_l": [0.06, 0.12, -0.11],
+          "forearm_l": [0.34, 0.04, 0.06],
+          "hand_l": [0.04, 0.08, 0.08],
+          "clavicle_r": [0, 0, 0.04],
+          "arm_r": [-0.08, -0.1, 0.12],
+          "forearm_r": [0.26, -0.04, -0.05],
+          "hand_r": [0.05, -0.08, -0.06],
+          "thigh_l": [0.16, 0.1, -0.07],
+          "shin_l": [-0.22, 0, 0.02],
+          "foot_l": [0.08, 0.12, 0.02],
+          "thigh_r": [-0.05, -0.08, 0.05],
+          "shin_r": [-0.05, 0, -0.02],
+          "foot_r": [0.08, -0.08, -0.02]
+        },
+        "note": "Confident rooftop stance overlooking San Heredio courtyard."
+      }
+    ]
+  }
+}
