@@ -1572,9 +1572,13 @@ export function buildCharacterSkinnedRig(
   }
 
   const atlasTexture = createCharacterTextureAtlas(variant);
+  const combinedBoneIndexMap: Record<string, number> = {
+    ...skel.boneIndexMap,
+    ...(skel.boneIndexMap60 ?? {}),
+  };
   const { geometry, triangleCount } = mergeSkinnedParts(
     parts,
-    (skel.boneIndexMap60 ?? skel.boneIndexMap) as Record<string, number>,
+    combinedBoneIndexMap,
     atlasTexture !== null,
   );
 

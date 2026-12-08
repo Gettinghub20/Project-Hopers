@@ -181,13 +181,7 @@ export function createDirectorActorPool(scene: THREE.Scene): DirectorActorPool {
         Boolean(st.ik?.leftFoot?.enabled) ||
         Boolean(st.ik?.rightFoot?.enabled);
 
-      // When posing manually, sample base rest/clip gently so manual pose & IK stay deterministic
-      entry.anim.playClipDirect(
-        st.clip,
-        hasManualPose ? 0.001 : Math.max(0.001, speedMultiplier),
-        hasManualPose ? 0.001 : Math.max(0.001, dt),
-      );
-      if (hasManualPose) {
+      const resetAllBonesToRest = () => {
         for (const [bName, rest] of Object.entries(entry.rig.restPositions)) {
           const bone = entry.rig.bones[bName as keyof typeof entry.rig.bones];
           if (bone && rest) {
@@ -196,15 +190,30 @@ export function createDirectorActorPool(scene: THREE.Scene): DirectorActorPool {
             bone.scale.set(1, 1, 1);
           }
         }
-        if (entry.rig.bones60) {
+        if (entry.rig.bones60 && entry.rig.restPositions60) {
           for (const bName of ELIAS_60_BONE_NAMES) {
             const b = entry.rig.bones60[bName];
+            const r = entry.rig.restPositions60[bName];
             if (b) {
+              if (r) b.position.set(r[0], r[1], r[2]);
               b.rotation.set(0, 0, 0);
               b.scale.set(1, 1, 1);
             }
           }
         }
+      };
+
+      // Reset untracked bones cleanly before sampling mixer so breathing/headLookAt never accumulate
+      resetAllBonesToRest();
+
+      // When posing manually, sample base rest/clip gently so manual pose & IK stay deterministic
+      entry.anim.playClipDirect(
+        st.clip,
+        hasManualPose ? 0.001 : Math.max(0.001, speedMultiplier),
+        hasManualPose ? 0.001 : Math.max(0.001, dt),
+      );
+      if (hasManualPose) {
+        resetAllBonesToRest();
       }
 
       // Apply additive Euler bone pose overrides across all 60 (or 21) bones
@@ -217,7 +226,7 @@ export function createDirectorActorPool(scene: THREE.Scene): DirectorActorPool {
         bone.rotation.z += rot[2];
       }
 
-      // Apply subtle breathing & weight shift overlay
+      // Apply subtle rotational/positional breathing & weight shift overlay (no non-uniform bone scaling)
       if (st.breathing?.enabled) {
         const bw = evaluateBreathingWeightShiftOverlay(
           elapsedSec,
@@ -236,7 +245,7 @@ export function createDirectorActorPool(scene: THREE.Scene): DirectorActorPool {
         }
         if (spine03) {
           spine03.rotation.x += bw.chestPitch;
-          spine03.scale.z = bw.chestScaleZ;
+          spine03.scale.set(1, 1, 1);
         }
         if (head) head.rotation.x += bw.headPitch;
         if (clavL) clavL.rotation.z -= bw.clavicleZ;

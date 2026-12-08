@@ -1122,45 +1122,45 @@ export function buildCutsceneProps(scene: THREE.Scene): CutscenePropsRig {
   if (clothTex) disposables.push(clothTex);
 
   const hullMat = new THREE.MeshStandardMaterial({
-    color: hullTex ? 0x626b75 : 0x2b3138,
+    color: hullTex ? 0x707b87 : 0x3b444e,
     map: hullTex ?? null,
     vertexColors: true,
-    roughness: 0.55,
-    metalness: 0.35,
+    roughness: 0.62,
+    metalness: 0.18,
     flatShading: true,
   });
   const hullDoubleMat = new THREE.MeshStandardMaterial({
-    color: hullTex ? 0x5c646e : 0x2b3138,
+    color: hullTex ? 0x6c7783 : 0x38414a,
     map: hullTex ?? null,
     vertexColors: true,
-    roughness: 0.58,
-    metalness: 0.32,
+    roughness: 0.64,
+    metalness: 0.16,
     side: THREE.DoubleSide,
     flatShading: true,
   });
   const ironMat = new THREE.MeshStandardMaterial({
-    color: 0x262b30,
+    color: 0x3d444c,
     vertexColors: true,
-    roughness: 0.42,
-    metalness: 0.56,
+    roughness: 0.54,
+    metalness: 0.24,
     flatShading: true,
   });
   const glassMat = new THREE.MeshStandardMaterial({
-    color: 0x1b2a33,
-    roughness: 0.15,
-    metalness: 0.8,
+    color: 0x203542,
+    roughness: 0.18,
+    metalness: 0.35,
     flatShading: true,
   });
   const floorMat = new THREE.MeshStandardMaterial({
-    color: 0x181a19,
-    roughness: 0.72,
-    metalness: 0.22,
+    color: 0x282d32,
+    roughness: 0.74,
+    metalness: 0.15,
     flatShading: true,
   });
   const benchMat = new THREE.MeshStandardMaterial({
-    color: 0x202221,
-    roughness: 0.75,
-    metalness: 0.18,
+    color: 0x32373c,
+    roughness: 0.78,
+    metalness: 0.12,
     flatShading: true,
   });
   const jacketMat = new THREE.MeshStandardMaterial({
@@ -1324,8 +1324,8 @@ export function buildCutsceneProps(scene: THREE.Scene): CutscenePropsRig {
     const cx = (rawPos.getX(i) + rawPos.getX(i + 1) + rawPos.getX(i + 2)) / 3;
     const cy = (rawPos.getY(i) + rawPos.getY(i + 1) + rawPos.getY(i + 2)) / 3;
     const cz = (rawPos.getZ(i) + rawPos.getZ(i + 1) + rawPos.getZ(i + 2)) / 3;
-    // Starboard troop bay doorway cutout (unscaled unit sphere coords -> x>0.55, y in [-0.55, 0.45], z in [-0.15, 0.55])
-    if (cx > 0.52 && cy > -0.56 && cy < 0.46 && cz > -0.18 && cz < 0.56) {
+    // Starboard troop bay doorway cutout (aligned to crisp rectangular doorframe z = [-0.10, +0.86])
+    if (cx > 0.66 && cy > -0.52 && cy < 0.42 && cz > -0.02 && cz < 0.32) {
       continue;
     }
     for (let k = 0; k < 3; k++) {
@@ -1521,9 +1521,9 @@ export function buildCutsceneProps(scene: THREE.Scene): CutscenePropsRig {
   const cRibGeo = new THREE.CylinderGeometry(0.025, 0.025, 1.75, 5);
   const cBenchGeo = new THREE.CylinderGeometry(0.16, 0.19, 1.76, 6);
   const cBulkheadGeo = new THREE.CylinderGeometry(0.88, 0.96, 0.09, 8);
-  const doorGlowGeo = new THREE.PlaneGeometry(1.1, 0.85);
-  const doorGeo = createSweptFinGeometry(1.12, 1.04, 0.96, 0.04, 0.07);
-  applyPs2VertexShading(doorGeo, 0x76808a, 0x353b42);
+  const doorGlowGeo = new THREE.PlaneGeometry(0.96, 0.08);
+  const doorGeo = createSweptFinGeometry(1.06, 1.06, 1.08, 0.0, 0.07);
+  applyPs2VertexShading(doorGeo, 0x86909c, 0x454d56);
   disposables.push(cFloorGeo, cRibGeo, cBenchGeo, cBulkheadGeo, doorGlowGeo, doorGeo);
 
   const cFloor = new THREE.Mesh(cFloorGeo, floorMat);
@@ -1571,29 +1571,32 @@ export function buildCutsceneProps(scene: THREE.Scene): CutscenePropsRig {
 
   cabin.add(eliasRig.group, guardLRig.group, guardRRig.group, pilotRig.group);
 
-  const cabinLight = new THREE.PointLight(0xffaa60, 3, 7, 1.5);
-  cabinLight.position.set(0, 0.7, 0.3);
+  const cabinLight = new THREE.PointLight(0xffbe82, 5.8, 9.5, 1.0);
+  cabinLight.position.set(0, 0.56, 0.55);
   cabin.add(cabinLight);
 
   const doorGlow = new THREE.Mesh(doorGlowGeo, doorGlowMat);
   doorGlow.rotation.y = Math.PI / 2;
-  doorGlow.position.set(1.06, -0.58, 0.35);
-  doorGlow.scale.set(1.0, 0.08, 1.0);
-  const door = new THREE.Mesh(doorGeo, hullMat);
+  doorGlow.position.set(1.05, -0.60, 0.38);
+  const door = new THREE.Mesh(doorGeo, hullDoubleMat);
   door.rotation.y = Math.PI / 2;
-  door.position.set(1.18, -0.1, 0.35);
-  const doorGlassGeo = new THREE.PlaneGeometry(0.42, 0.28);
+  door.position.set(1.13, -0.07, 0.38);
+  const doorGlassGeo = new THREE.PlaneGeometry(0.44, 0.30);
   const doorGlass = new THREE.Mesh(doorGlassGeo, glassMat);
-  doorGlass.position.set(0, 0.18, 0.04);
+  doorGlass.position.set(0, 0.20, 0.045);
   door.add(doorGlass);
+  const doorInnerGlass = new THREE.Mesh(doorGlassGeo, glassMat);
+  doorInnerGlass.rotation.y = Math.PI;
+  doorInnerGlass.position.set(0, 0.20, -0.045);
+  door.add(doorInnerGlass);
   disposables.push(doorGlassGeo);
-  const doorLight = new THREE.PointLight(0xd2e4f0, 0, 14, 1.4);
-  doorLight.position.set(1.65, -0.25, 0.35);
+  const doorLight = new THREE.PointLight(0xd2e4f0, 0, 14, 1.2);
+  doorLight.position.set(1.65, -0.25, 0.38);
   cabin.add(doorGlow, door);
   heli.add(doorLight);
 
   // ── Cabin & cockpit details: pilot/co-pilot seats, instrument panel, controls, rails, harness belts, door track ──
-  const seatMat = new THREE.MeshStandardMaterial({ color: 0x1b1d1c, roughness: 0.9, metalness: 0.05, flatShading: true });
+  const seatMat = new THREE.MeshStandardMaterial({ color: 0x2b3035, roughness: 0.84, metalness: 0.08, flatShading: true });
   const strapMat = new THREE.MeshStandardMaterial({ color: 0x5b5f3a, roughness: 0.95, metalness: 0, flatShading: true });
   const screenMat = new THREE.MeshStandardMaterial({ color: 0x0c1a14, emissive: 0x2f9a6a, emissiveIntensity: 0.9, roughness: 0.4, flatShading: true });
   const warnMat = new THREE.MeshStandardMaterial({ color: 0x1a1006, emissive: 0xd98a36, emissiveIntensity: 0.9, flatShading: true });
@@ -1660,22 +1663,36 @@ export function buildCutsceneProps(scene: THREE.Scene): CutscenePropsRig {
   }
   // cargo tie-down rings and rails on the deck
   for (const rz of [-0.2, 0.4, 1.0]) for (const rx of [-0.8, 0.8]) cabin.add(cBox(0.08, 0.03, 0.08, ironMat, rx, -0.6, rz));
+  // Starboard doorway solid interior bulkhead framing (seals sphere cutout perimeter cleanly around z = [-0.10, +0.86])
+  cabin.add(
+    // Aft wall section behind doorway (z = 0.86..1.72) & forward wall section ahead of doorway (z = -0.78..-0.10)
+    cBox(0.08, 1.24, 0.88, benchMat, 1.06, -0.02, 1.29),
+    cBox(0.08, 1.24, 0.72, benchMat, 1.06, -0.02, -0.46),
+    // Upper header lintel and lower sill framing the rectangular doorway
+    cBox(0.09, 0.34, 1.10, benchMat, 1.06, 0.56, 0.38),
+    cBox(0.09, 0.16, 1.10, benchMat, 1.06, -0.64, 0.38),
+    // Inner structural doorway jamb columns
+    cBox(0.08, 1.04, 0.07, ironMat, 1.05, -0.07, -0.12),
+    cBox(0.08, 1.04, 0.07, ironMat, 1.05, -0.07, 0.88),
+  );
   // sliding door track (top + bottom rail along the starboard side) and a pull handle on the door
   cabin.add(
-    cBox(0.05, 0.05, 2.45, ironMat, 1.17, 0.43, 0.82),
-    cBox(0.05, 0.05, 2.45, ironMat, 1.17, -0.6, 0.82),
+    cBox(0.05, 0.05, 2.45, ironMat, 1.14, 0.45, 0.88),
+    cBox(0.05, 0.05, 2.45, ironMat, 1.14, -0.60, 0.88),
   );
   const doorHandleGeo = new THREE.BoxGeometry(0.2, 0.05, 0.06);
   disposables.push(doorHandleGeo);
   const doorHandle = new THREE.Mesh(doorHandleGeo, ironMat);
-  doorHandle.position.set(0.38, -0.1, 0.06);
+  doorHandle.position.set(0.38, -0.1, -0.05);
   door.add(doorHandle);
-  // cockpit glow + dim red cabin dome light
-  const cockpitGlow = new THREE.PointLight(0x5ad6a0, 0.9, 2.6, 1.6);
-  cockpitGlow.position.set(0, 0.1, -1.3);
-  const domeRed = new THREE.PointLight(0xff4a30, 0.7, 3.4, 1.6);
-  domeRed.position.set(0, 0.55, 0.7);
-  cabin.add(cockpitGlow, domeRed);
+  // cockpit glow + cool front fill + red cabin tactical dome light
+  const cockpitGlow = new THREE.PointLight(0x76e0c2, 2.2, 4.5, 1.0);
+  cockpitGlow.position.set(0, 0.14, -1.22);
+  const cabinFrontFill = new THREE.PointLight(0x88acd4, 2.8, 7.5, 1.0);
+  cabinFrontFill.position.set(0, 0.28, -0.25);
+  const domeRed = new THREE.PointLight(0xff5538, 1.15, 4.2, 1.1);
+  domeRed.position.set(0, 0.56, 0.95);
+  cabin.add(cockpitGlow, cabinFrontFill, domeRed);
 
   heli.add(cabin);
 
@@ -1894,17 +1911,17 @@ export function updateCutsceneProps(
 
   const strobeBlink = Math.sin(t * 7.2) > 0.45;
   rig.strobeMat.color.setHex(strobeBlink ? 0xff4033 : 0x52120e);
-  rig.cabinLight.intensity = 3.0 + (strobeBlink ? 0.35 : 0) + Math.sin(t * 21) * 0.08;
+  rig.cabinLight.intensity = 5.8 + (strobeBlink ? 0.45 : 0) + Math.sin(t * 21) * 0.12;
 
   // Starboard door opens t = 38.6..39.15; guards grab and hurl Elias out doorway t = 38.9..39.45 (or wide open for extraction heli drop)
   const doorOpen = isAct1 ? clamp01((t - 38.6) / 0.55) : 1;
   const shove = isAct1 ? clamp01((t - 38.9) / 0.48) : 0;
   const hurl = shove * shove;
-  rig.door.position.z = 0.35 + 1.25 * doorOpen;
+  rig.door.position.z = 0.38 + 1.08 * doorOpen;
   rig.doorLight.intensity = 6.5 * doorOpen;
 
-  // Skinned seated breathing, anxious pleading, beatdown slump, & physical doorway hurl
-  const breathElias = 1 + Math.sin(t * 3.8) * 0.036;
+  // Skinned seated breathing, anxious pleading, beatdown slump, & physical doorway hurl (rotational chest breath only)
+  const breathElias = Math.sin(t * 3.8) * 0.022;
   const talkPull = t >= 9.3 && t <= 17.9 ? Math.sin((t - 9.3) * 6.5) * 0.08 : 0;
   rig.eliasRig.anim.playClipDirect('idle', 0.4, dt);
   rig.elias.visible = isAct1 && frame.ragdoll === null && t < 39.45;
@@ -1920,14 +1937,14 @@ export function updateCutsceneProps(
   );
   rig.eliasRig.hips.position.set(0, 0.44, 0.04);
   rig.eliasRig.hips.rotation.set(0, 0, 0);
-  rig.eliasRig.chestGroup.scale.set(breathElias, 1, breathElias);
+  rig.eliasRig.chestGroup.scale.set(1, 1, 1);
   rig.eliasRig.chestGroup.rotation.set(
-    -0.08 - talkPull * 0.35 - 0.42 * u - 0.25 * shove,
+    -0.08 + breathElias - talkPull * 0.35 - 0.42 * u - 0.25 * shove,
     Math.sin(t * 1.6) * 0.05 - 0.22 * d,
     -0.18 * u + 0.24 * d,
   );
   rig.eliasRig.headGroup.rotation.set(
-    -0.12 + Math.sin(t * 2.1) * 0.05 + talkPull - 0.32 * u + 0.34 * d,
+    -0.12 - breathElias * 0.4 + Math.sin(t * 2.1) * 0.05 + talkPull - 0.32 * u + 0.34 * d,
     Math.sin(t * 1.1) * 0.14 + 0.42 * d,
     -0.25 * d,
   );

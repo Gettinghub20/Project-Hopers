@@ -248,13 +248,13 @@ export function evaluateBreathingWeightShiftOverlay(
   const breath = Math.sin(elapsedSec * 1.45);
   const shift = Math.sin(elapsedSec * 0.42);
   return {
-    chestPitch: breath * 0.016 * amp,
-    chestScaleZ: 1 + breath * 0.018 * amp,
+    chestPitch: breath * 0.022 * amp,
+    chestScaleZ: 1,
     pelvisPosY: breath * 0.004 * amp,
     pelvisPosX: shift * 0.014 * ws,
     pelvisRotZ: shift * 0.018 * ws,
-    headPitch: -breath * 0.008 * amp,
-    clavicleZ: breath * 0.012 * amp,
+    headPitch: -breath * 0.010 * amp,
+    clavicleZ: breath * 0.014 * amp,
   };
 }
 

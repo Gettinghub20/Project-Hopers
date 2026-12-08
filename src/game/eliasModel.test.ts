@@ -1,11 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import * as THREE from 'three';
 import {
   applyFingerCurlToBones,
   createElias60Skeleton,
   ELIAS_60_BONE_NAMES,
   ELIAS_60_BONE_PARENTS,
   resolveRigBone,
+  rotateBoneWorldAxis,
   STANDARD_TO_60_BONE,
 } from './eliasModel';
 import { STANDARD_BONE_NAMES } from './characterClips';
@@ -49,4 +51,27 @@ test('createElias60Skeleton creates 60 bones and applyFingerCurlToBones curls fi
     Math.abs(rig.bones60.index_01_l.rotation.z) >
       Math.abs(rig.bones60.index_01_r.rotation.z),
   );
+});
+
+test('rotateBoneWorldAxis rotates child bones cleanly around world axes even with rotated parents, and resolveRigBone handles GLB aliases', () => {
+  const rig = createElias60Skeleton();
+  // Rotate shoulder 90deg so child arm local axes no longer align with world axes
+  rig.bones60.clavicle_l.rotation.z = Math.PI * 0.5;
+  rig.root.updateMatrixWorld(true);
+
+  const before = new THREE.Vector3();
+  const after = new THREE.Vector3();
+  rig.bones60.forearm_l.getWorldPosition(before);
+
+  // Rotate arm_l around world +Y axis by +90deg so forearm moves orthogonally regardless of parent Z rotation
+  rotateBoneWorldAxis(rig.bones60.arm_l, new THREE.Vector3(0, 1, 0), Math.PI * 0.5);
+  rig.root.updateMatrixWorld(true);
+  rig.bones60.forearm_l.getWorldPosition(after);
+
+  assert.ok(Number.isFinite(after.x) && Number.isFinite(after.y) && Number.isFinite(after.z));
+  assert.ok(before.distanceTo(after) > 0.1, 'expected world-axis rotation to move forearm');
+
+  assert.equal(resolveRigBone(rig, 'calf_l'), rig.bones60.shin_l);
+  assert.equal(resolveRigBone(rig, 'calf_r'), rig.bones60.shin_r);
+  assert.equal(resolveRigBone(rig, 'fingers_01_l'), rig.bones60.middle_01_l);
 });

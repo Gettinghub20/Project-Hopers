@@ -562,11 +562,23 @@ export async function loadEliasModel(): Promise<LoadedEliasGltfResult | null> {
   ): LoadedEliasGltfResult => {
     const bones60: Partial<Record<Elias60BoneName, THREE.Bone>> = {};
     const skinnedMeshes: THREE.SkinnedMesh[] = [];
+    const gltfAliasMap: Record<string, Elias60BoneName> = {
+      calf_l: 'shin_l',
+      calf_r: 'shin_r',
+      fingers_01_l: 'middle_01_l',
+      fingers_02_l: 'middle_02_l',
+      fingers_03_l: 'middle_03_l',
+      fingers_01_r: 'middle_01_r',
+      fingers_02_r: 'middle_02_r',
+      fingers_03_r: 'middle_03_r',
+    };
     gltfScene.traverse((obj) => {
       if ((obj as THREE.Bone).isBone) {
         const b = obj as THREE.Bone;
         if ((ELIAS_60_BONE_NAMES as readonly string[]).includes(b.name)) {
           bones60[b.name as Elias60BoneName] = b;
+        } else if (b.name in gltfAliasMap) {
+          bones60[gltfAliasMap[b.name]] = b;
         }
       }
       if ((obj as THREE.SkinnedMesh).isSkinnedMesh) {
@@ -606,6 +618,17 @@ export async function loadEliasModel(): Promise<LoadedEliasGltfResult | null> {
   }
 }
 
+const EXTRA_BONE_ALIASES: Record<string, Elias60BoneName> = {
+  calf_l: 'shin_l',
+  calf_r: 'shin_r',
+  fingers_01_l: 'middle_01_l',
+  fingers_02_l: 'middle_02_l',
+  fingers_03_l: 'middle_03_l',
+  fingers_01_r: 'middle_01_r',
+  fingers_02_r: 'middle_02_r',
+  fingers_03_r: 'middle_03_r',
+};
+
 /**
  * Resolves a bone key (either 60-bone name like `arm_l` or legacy 21-bone name like `leftUpperArm`)
  * to the corresponding live `THREE.Bone` on a rig.
@@ -617,17 +640,18 @@ export function resolveRigBone(
   },
   boneKey: string,
 ): THREE.Bone | null {
-  if (rig.bones60 && boneKey in rig.bones60) {
-    return rig.bones60[boneKey as Elias60BoneName] ?? null;
+  const canonicalKey = EXTRA_BONE_ALIASES[boneKey] ?? boneKey;
+  if (rig.bones60 && canonicalKey in rig.bones60) {
+    return rig.bones60[canonicalKey as Elias60BoneName] ?? null;
   }
-  if (boneKey in rig.bones) {
-    return rig.bones[boneKey as StandardBoneName] ?? null;
+  if (canonicalKey in rig.bones) {
+    return rig.bones[canonicalKey as StandardBoneName] ?? null;
   }
-  const stdAlias = BONE_60_TO_STANDARD[boneKey as Elias60BoneName];
+  const stdAlias = BONE_60_TO_STANDARD[canonicalKey as Elias60BoneName];
   if (stdAlias && rig.bones[stdAlias]) {
     return rig.bones[stdAlias] ?? null;
   }
-  const b60Alias = STANDARD_TO_60_BONE[boneKey as StandardBoneName];
+  const b60Alias = STANDARD_TO_60_BONE[canonicalKey as StandardBoneName];
   if (b60Alias && rig.bones60?.[b60Alias]) {
     return rig.bones60[b60Alias] ?? null;
   }

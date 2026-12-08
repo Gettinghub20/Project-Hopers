@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import * as THREE from 'three';
 import {
   CHARACTER_CLIP_NAMES,
   mapMovementStateToClip,
@@ -70,6 +71,74 @@ test('buildHumanoidSkinnedRig constructs 21-bone PS2 SkinnedMesh for escort & bi
   assert.equal(c2, 'hang');
   const c3 = ctrl.update(1 / 60, 'mantling', 0, 0, 0);
   assert.equal(c3, 'mantle');
+
+  rig.dispose();
+});
+
+test('Elias 60-bone SkinnedMesh binds torso/arms/legs vertices to real bones (0 vertices stuck on root 0) and steps core clips cleanly', () => {
+  const rig = buildHumanoidSkinnedRig({ variant: 'elias', firstPerson: false });
+
+  const skinIndexAttr = rig.skinnedMesh.geometry.getAttribute('skinIndex');
+  const skinWeightAttr = rig.skinnedMesh.geometry.getAttribute('skinWeight');
+  assert.ok(skinIndexAttr && skinWeightAttr);
+
+  const boundBoneIndices = new Set<number>();
+  let rootBoundVerts = 0;
+  for (let i = 0; i < skinIndexAttr.count; i++) {
+    const b0 = skinIndexAttr.getX(i);
+    const b1 = skinIndexAttr.getY(i);
+    const w0 = skinWeightAttr.getX(i);
+    const w1 = skinWeightAttr.getY(i);
+    assert.ok(Math.abs(w0 + w1 - 1) < 0.01, `vertex ${i} skin weights do not sum to 1`);
+    if (w0 > 0) {
+      if (b0 === 0) rootBoundVerts++;
+      boundBoneIndices.add(b0);
+    }
+    if (w1 > 0) {
+      if (b1 === 0) rootBoundVerts++;
+      boundBoneIndices.add(b1);
+    }
+  }
+
+  assert.equal(
+    rootBoundVerts,
+    0,
+    `expected 0 vertices bound to root bone 0, found ${rootBoundVerts} (broken skinning map)`,
+  );
+  // Must span pelvis(1), chest(4), head(6), arm_l, arm_r, thigh_l, thigh_r
+  const idxOf = (bone: THREE.Bone) => rig.skeleton.bones.indexOf(bone);
+  for (const requiredBone of [
+    rig.bones.hips,
+    rig.bones.spine,
+    rig.bones.chest,
+    rig.bones.head,
+    rig.bones.leftUpperArm,
+    rig.bones.rightUpperArm,
+    rig.bones.leftThigh,
+    rig.bones.rightThigh,
+  ]) {
+    const idx = idxOf(requiredBone);
+    assert.ok(idx > 0 && boundBoneIndices.has(idx), `expected vertices bound to ${requiredBone.name}`);
+  }
+
+  const ctrl = new HumanoidAnimationController(rig);
+  const headPos = new THREE.Vector3();
+  const pelvisPos = new THREE.Vector3();
+  for (const clip of ['idle', 'walk', 'run', 'vault', 'hang', 'roll'] as const) {
+    for (let step = 0; step < 5; step++) {
+      ctrl.playClipDirect(clip, 1.0, 0.12);
+    }
+    rig.root.updateMatrixWorld(true);
+    rig.bones.head.getWorldPosition(headPos);
+    rig.bones.hips.getWorldPosition(pelvisPos);
+    assert.ok(Number.isFinite(headPos.y) && Number.isFinite(pelvisPos.y), `NaN on clip ${clip}`);
+    assert.equal(rig.bones.chest.scale.x, 1);
+    assert.equal(rig.bones.chest.scale.y, 1);
+    assert.equal(rig.bones.chest.scale.z, 1);
+    if (clip !== 'roll') {
+      assert.ok(headPos.y > pelvisPos.y, `expected head above pelvis in clip ${clip}`);
+    }
+  }
 
   rig.dispose();
 });
