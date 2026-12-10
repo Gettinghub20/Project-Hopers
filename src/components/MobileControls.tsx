@@ -1,5 +1,10 @@
 import { useRef, useState } from 'react';
-import type { HudSnapshot, TouchInputState } from '../game/types';
+import {
+  isHangingMoveState,
+  isRollingMoveState,
+  type HudSnapshot,
+  type TouchInputState,
+} from '../game/types';
 
 function safeCapturePointer(el: HTMLElement, pointerId: number): void {
   try {
@@ -63,7 +68,7 @@ export function MobileControls({
     touchInputRef.current.joystickActive = false;
   };
 
-  const isHanging = hud.moveState === 'hanging';
+  const isHanging = isHangingMoveState(hud.moveState);
   const isPipeOrLadder =
     hud.moveState === 'pipeClimbing' ||
     hud.moveState === 'pipeSliding' ||
@@ -76,7 +81,7 @@ export function MobileControls({
     hud.moveState === 'sliding' ||
     hud.moveState === 'pipeSliding' ||
     hud.moveState === 'ladderSliding';
-  const isRolling = hud.moveState === 'rolling';
+  const isRolling = isRollingMoveState(hud.moveState);
   const isDeadSplat = hud.moveState === 'dead_splat';
   const isCollapsed = hud.moveState === 'collapsed';
   const joystickVisible = stickActive || hud.speed >= 0.15;

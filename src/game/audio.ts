@@ -1,4 +1,4 @@
-import type { MovementState, SurfaceMaterial } from './types';
+import { isHangingMoveState, type MovementState, type SurfaceMaterial } from './types';
 
 export type ClimbAudioMaterial = 'metal_pipe' | 'wood_pole' | 'ladder_iron' | 'chain_fence';
 
@@ -193,7 +193,7 @@ export function computeTensionAudioParams(
   if (moveState === 'collapsed' || moveState === 'dead_splat') {
     staminaStress = Math.max(staminaStress, 0.94);
   } else if (
-    (moveState === 'hanging' ||
+    (isHangingMoveState(moveState) ||
       moveState === 'pipeClimbing' ||
       moveState === 'ladderClimbing' ||
       moveState === 'fenceClimbing') &&
@@ -989,6 +989,7 @@ export class HorrorAudioEngine {
   public playLanding(
     severity: number,
     surface: SurfaceMaterial = 'concrete',
+    isHardLanding = false,
   ): void {
     if (
       this.muted ||
@@ -1030,6 +1031,23 @@ export class HorrorAudioEngine {
       });
     });
 
+    // Palm-on-surface touch thud during hard crouch landings
+    if (isHardLanding) {
+      this.playFilteredBurst({
+        startTime: now + 0.068,
+        duration: 0.09,
+        buffer: this.pinkNoiseBuffer,
+        filterType: 'bandpass',
+        freqStart: spec.slapBandHz * 0.92,
+        freqEnd: 420,
+        q: 1.25,
+        gainPeak: 0.16,
+        attack: 0.004,
+        wet: 0.24,
+        pan: 0.18,
+      });
+    }
+
     // Loose gravel / dust scatter after heavier drops
     if (sev > 0.2) {
       this.playFilteredBurst({
@@ -1045,6 +1063,62 @@ export class HorrorAudioEngine {
         wet: 0.35,
       });
     }
+  }
+
+  public playSkidStop(surface: SurfaceMaterial = 'concrete'): void {
+    if (
+      this.muted ||
+      !this.ctx ||
+      !this.pinkNoiseBuffer ||
+      !this.dropletNoiseBuffer
+    ) {
+      return;
+    }
+    const now = this.ctx.currentTime;
+    const spec = SURFACE_SPECS[surface] ?? SURFACE_SPECS.concrete;
+    [0, 0.095].forEach((offset, idx) => {
+      const t = now + offset;
+      this.playFilteredBurst({
+        startTime: t,
+        duration: 0.11,
+        buffer: this.dropletNoiseBuffer!,
+        filterType: 'bandpass',
+        freqStart: spec.gritBandHz * (idx === 0 ? 0.9 : 0.72),
+        freqEnd: spec.slapBandHz * 0.65,
+        q: 1.4,
+        gainPeak: idx === 0 ? 0.15 : 0.11,
+        attack: 0.008,
+        wet: 0.2,
+        pan: idx === 0 ? -0.1 : 0.1,
+      });
+      this.playDampedBody({
+        startTime: t,
+        duration: 0.075,
+        freqStart: spec.heelHz * (idx === 0 ? 1.04 : 0.92),
+        freqEnd: spec.heelDecayHz,
+        gainPeak: idx === 0 ? 0.16 : 0.12,
+        wet: 0.14,
+        pan: idx === 0 ? -0.08 : 0.08,
+      });
+    });
+  }
+
+  public playExertionBreath(intensity = 0.6): void {
+    if (this.muted || !this.ctx || !this.pinkNoiseBuffer) return;
+    const now = this.ctx.currentTime;
+    const lvl = clamp01(intensity);
+    this.playFilteredBurst({
+      startTime: now,
+      duration: 0.16 + lvl * 0.08,
+      buffer: this.pinkNoiseBuffer,
+      filterType: 'bandpass',
+      freqStart: 640 + lvl * 180,
+      freqEnd: 340,
+      q: 1.8,
+      gainPeak: 0.055 + lvl * 0.05,
+      attack: 0.018,
+      wet: 0.06,
+    });
   }
 
   public playSlide(): void {
@@ -1086,31 +1160,47 @@ export class HorrorAudioEngine {
     }
   }
 
-  public playRoll(): void {
+  public playRoll(isDive = false): void {
     if (this.muted || !this.ctx || !this.pinkNoiseBuffer) return;
     const now = this.ctx.currentTime;
+    if (isDive) {
+      // Brisk forward dive air rush before hands catch ground
+      this.playFilteredBurst({
+        startTime: now,
+        duration: 0.14,
+        buffer: this.pinkNoiseBuffer,
+        filterType: 'bandpass',
+        freqStart: 420,
+        freqEnd: 980,
+        q: 0.9,
+        gainPeak: 0.13,
+        attack: 0.015,
+        wet: 0.14,
+      });
+    }
+    const touchOffset = isDive ? 0.065 : 0;
     // Palm catch -> shoulder-back ground roll -> fabric tumble -> boot plant
     this.playFilteredBurst({
-      startTime: now,
-      duration: 0.075,
+      startTime: now + touchOffset,
+      duration: 0.08,
       buffer: this.pinkNoiseBuffer,
       filterType: 'bandpass',
-      freqStart: 950,
+      freqStart: isDive ? 1120 : 950,
       freqEnd: 460,
       q: 1.3,
-      gainPeak: 0.16,
+      gainPeak: isDive ? 0.19 : 0.16,
       wet: 0.18,
     });
     this.playDampedBody({
-      startTime: now + 0.075,
+      startTime: now + touchOffset + 0.07,
       duration: 0.19,
-      freqStart: 88,
+      freqStart: isDive ? 96 : 88,
       freqEnd: 30,
-      gainPeak: 0.32,
+      gainPeak: isDive ? 0.36 : 0.32,
       wet: 0.2,
     });
     this.playFilteredBurst({
-      startTime: now + 0.06,
+      startTime: now + touchOffset + 0.055,
       duration: 0.44,
       buffer: this.pinkNoiseBuffer,
       filterType: 'bandpass',
@@ -1122,7 +1212,7 @@ export class HorrorAudioEngine {
       wet: 0.12,
     });
     this.playDampedBody({
-      startTime: now + 0.38,
+      startTime: now + touchOffset + 0.36,
       duration: 0.1,
       freqStart: 94,
       freqEnd: 42,
@@ -1170,6 +1260,73 @@ export class HorrorAudioEngine {
     });
   }
 
+  public playBraceScrape(): void {
+    if (this.muted || !this.ctx || !this.pinkNoiseBuffer) return;
+    const now = this.ctx.currentTime;
+    this.playFilteredBurst({
+      startTime: now,
+      duration: 0.13,
+      buffer: this.pinkNoiseBuffer,
+      filterType: 'bandpass',
+      freqStart: 780 * jitter(0.08),
+      freqEnd: 420,
+      q: 1.5,
+      gainPeak: 0.11,
+      attack: 0.012,
+      wet: 0.22,
+    });
+  }
+
+  public playLedgeHopWindup(): void {
+    if (this.muted || !this.ctx || !this.pinkNoiseBuffer) return;
+    const now = this.ctx.currentTime;
+    this.playFilteredBurst({
+      startTime: now,
+      duration: 0.11,
+      buffer: this.pinkNoiseBuffer,
+      filterType: 'bandpass',
+      freqStart: 560 * jitter(0.08),
+      freqEnd: 920,
+      q: 1.3,
+      gainPeak: 0.09,
+      attack: 0.015,
+      wet: 0.18,
+    });
+    this.playDampedBody({
+      startTime: now + 0.14,
+      duration: 0.09,
+      freqStart: 142 * jitter(0.06),
+      freqEnd: 74,
+      gainPeak: 0.16,
+      wet: 0.18,
+    });
+  }
+
+  public playDropToHang(): void {
+    if (this.muted || !this.ctx || !this.pinkNoiseBuffer) return;
+    const now = this.ctx.currentTime;
+    this.playFilteredBurst({
+      startTime: now + 0.04,
+      duration: 0.14,
+      buffer: this.pinkNoiseBuffer,
+      filterType: 'bandpass',
+      freqStart: 920 * jitter(0.08),
+      freqEnd: 510,
+      q: 1.2,
+      gainPeak: 0.095,
+      attack: 0.012,
+      wet: 0.2,
+    });
+    this.playDampedBody({
+      startTime: now + 0.06,
+      duration: 0.1,
+      freqStart: 118 * jitter(0.05),
+      freqEnd: 56,
+      gainPeak: 0.14,
+      wet: 0.2,
+    });
+  }
+
   public playShimmy(): void {
     if (this.muted || !this.ctx || !this.pinkNoiseBuffer) return;
     const now = this.ctx.currentTime;
@@ -1199,10 +1356,10 @@ export class HorrorAudioEngine {
     });
   }
 
-  public playMantle(): void {
+  public playMantle(variant: 'fast' | 'slow' = 'fast'): void {
     if (this.muted || !this.ctx || !this.pinkNoiseBuffer) return;
     const now = this.ctx.currentTime;
-    // Forearm plant -> jacket chest brush -> top boot step
+    // Forearm plant -> jacket chest brush -> top push-down & boot step
     this.playDampedBody({
       startTime: now,
       duration: 0.11,
@@ -1213,29 +1370,100 @@ export class HorrorAudioEngine {
     });
     this.playFilteredBurst({
       startTime: now + 0.04,
-      duration: 0.26,
+      duration: variant === 'slow' ? 0.42 : 0.26,
       buffer: this.pinkNoiseBuffer,
       filterType: 'bandpass',
       freqStart: 780,
       freqEnd: 420,
       q: 1.1,
-      gainPeak: 0.14,
+      gainPeak: variant === 'slow' ? 0.16 : 0.14,
       attack: 0.02,
       wet: 0.12,
     });
     this.playDampedBody({
-      startTime: now + 0.22,
-      duration: 0.095,
+      startTime: now + (variant === 'slow' ? 0.68 : 0.24),
+      duration: 0.11,
       freqStart: 96,
       freqEnd: 40,
       gainPeak: 0.2,
       wet: 0.2,
     });
+    if (variant === 'slow') {
+      this.playExertionBreath(0.52);
+    }
   }
 
-  public playVault(): void {
+  public playVault(
+    variant: 'speedVault' | 'lazyVault' | 'kongVault' = 'speedVault',
+  ): void {
     if (this.muted || !this.ctx || !this.pinkNoiseBuffer) return;
     const now = this.ctx.currentTime;
+    if (variant === 'kongVault') {
+      // Twin-palm explosive slap + push-off air burst
+      this.playDampedBody({
+        startTime: now,
+        duration: 0.11,
+        freqStart: 158,
+        freqEnd: 56,
+        gainPeak: 0.28,
+        wet: 0.24,
+      });
+      this.playDampedBody({
+        startTime: now + 0.022,
+        duration: 0.095,
+        freqStart: 144,
+        freqEnd: 52,
+        gainPeak: 0.22,
+        wet: 0.22,
+      });
+      this.playFilteredBurst({
+        startTime: now + 0.04,
+        duration: 0.32,
+        buffer: this.pinkNoiseBuffer,
+        filterType: 'bandpass',
+        freqStart: 620,
+        freqEnd: 1420,
+        q: 0.85,
+        gainPeak: 0.18,
+        attack: 0.02,
+        wet: 0.2,
+      });
+      return;
+    }
+
+    if (variant === 'lazyVault') {
+      // Sequential two-hand plant & gentle slide rustle
+      this.playDampedBody({
+        startTime: now,
+        duration: 0.085,
+        freqStart: 122,
+        freqEnd: 50,
+        gainPeak: 0.2,
+        wet: 0.2,
+      });
+      this.playDampedBody({
+        startTime: now + 0.16,
+        duration: 0.085,
+        freqStart: 128,
+        freqEnd: 54,
+        gainPeak: 0.18,
+        wet: 0.2,
+      });
+      this.playFilteredBurst({
+        startTime: now + 0.04,
+        duration: 0.34,
+        buffer: this.pinkNoiseBuffer,
+        filterType: 'bandpass',
+        freqStart: 480,
+        freqEnd: 920,
+        q: 0.95,
+        gainPeak: 0.13,
+        attack: 0.02,
+        wet: 0.18,
+      });
+      return;
+    }
+
     this.playDampedBody({
       startTime: now,
       duration: 0.095,

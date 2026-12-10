@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   CROUCH_EYE_HEIGHT,
   ROLL_MAX_DROP_HEIGHT,
+  SHIMMY_SPEED,
   SLIDE_EYE_HEIGHT,
   STAND_EYE_HEIGHT,
   computeForwardRollPitch,
@@ -24,6 +25,7 @@ import {
   generateEndlessChunk,
 } from './levelData';
 import { HANG_ARM } from './worldBuilder';
+import { mapMovementStateToClip } from './characterClips';
 import type { InputSnapshot, PlayerSimState } from './types';
 
 function emptyInput(overrides: Partial<InputSnapshot> = {}): InputSnapshot {
@@ -91,7 +93,7 @@ test('manual grab secures grip on ledge and releasing grab drops the player', ()
   );
 
   assert.equal(grabEvents.grabbedLedge, true);
-  assert.equal(state.moveState, 'hanging');
+  assert.equal(state.moveState, 'ledgeCatch');
   assert.equal(state.activeLedgeId, mantleLedge.id);
 
   const releaseEvents = stepParkourPhysics(
@@ -154,7 +156,7 @@ test('unified jump-to-grab: initial jump never auto-grabs, pressing jump again i
     WORLD_SLOPES,
   );
   assert.equal(airGrab.grabbedLedge, true);
-  assert.equal(state.moveState, 'hanging');
+  assert.equal(state.moveState, 'ledgeCatch');
   assert.equal(state.grabbedViaJump, true);
 
   // Release jump briefly then tap again -> directional ledge-jump!
@@ -166,7 +168,7 @@ test('unified jump-to-grab: initial jump never auto-grabs, pressing jump again i
     LEDGE_SURFACES,
     WORLD_SLOPES,
   );
-  assert.equal(state.moveState, 'hanging');
+  assert.equal(state.moveState, 'ledgeCatch');
 
   const kick = stepParkourPhysics(
     state,
@@ -198,7 +200,7 @@ test('unified jump-to-grab: initial jump never auto-grabs, pressing jump again i
     LEDGE_SURFACES,
     WORLD_SLOPES,
   );
-  assert.equal(state.moveState, 'hanging');
+  assert.equal(state.moveState, 'ledgeCatch');
 
   let released = false;
   for (let i = 0; i < 20; i++) {
@@ -238,7 +240,7 @@ test('shimmying left and right moves along ledge tangent and clamps to ledge wid
     LEDGE_SURFACES,
     WORLD_SLOPES,
   );
-  assert.equal(state.moveState, 'hanging');
+  assert.equal(state.moveState, 'ledgeCatch');
   const startU = state.ledgeU;
 
   for (let i = 0; i < 120; i++) {
@@ -288,7 +290,7 @@ test('stamina drains while hanging and forces drop when exhausted', () => {
     LEDGE_SURFACES,
     WORLD_SLOPES,
   );
-  assert.equal(state.moveState, 'hanging');
+  assert.equal(state.moveState, 'ledgeCatch');
 
   let slipped = false;
   for (let i = 0; i < 120; i++) {
@@ -331,7 +333,7 @@ test('tapping jump while hanging launches player in chosen direction away from w
     LEDGE_SURFACES,
     WORLD_SLOPES,
   );
-  assert.equal(state.moveState, 'hanging');
+  assert.equal(state.moveState, 'ledgeCatch');
 
   const jumpEv = stepParkourPhysics(
     state,
@@ -371,7 +373,7 @@ test('manual vaulting crosses vaultable barrier, never auto-vaults, and preserve
     WORLD_SLOPES,
   );
   assert.equal(vaultEv.vaulted, true);
-  assert.equal(state.moveState, 'vaulting');
+  assert.equal(state.moveState, 'lazyVault');
 
   for (let i = 0; i < 40; i++) {
     stepParkourPhysics(
@@ -596,7 +598,7 @@ test('pressing Jump while facing a vaultable barrier triggers vault directly on 
     WORLD_SLOPES,
   );
   assert.equal(vaultEv.vaulted, true);
-  assert.equal(state.moveState, 'vaulting');
+  assert.equal(state.moveState, 'lazyVault');
 });
 
 test('exhausting stamina splats player flat on floor and tapping Jump gets back up', () => {
@@ -1322,7 +1324,7 @@ test('straight-arm hang IK keeps elbow bend <= 25 deg, triggers -0.44 pitch snap
     CLIMBS,
   );
   assert.equal(mantleEv.mantled, true);
-  assert.equal(state.transitionDuration, 0.68);
+  assert.equal(state.transitionDuration, 1.15);
 
   // Also test directional ledge jump roll impulse (~0.38 rad)
   const jumpState = createInitialPlayerState(
@@ -1412,6 +1414,878 @@ test('electrified fence fence_courtyard_e triggers periodic shock DoT and extra 
   assert.equal(state.onElectrifiedFence, false);
   assert.equal(leapEv.electricShock, false);
 });
+
+test('Move 1: sprint acceleration burst, turn lean, and skid stop trigger + instant cancel', () => {
+  const state = createInitialPlayerState(4.5, 0, 7.0, 0);
+
+  // Build up full sprint + early accel timer
+  for (let i = 0; i < 45; i++) {
+    stepParkourPhysics(
+      state,
+      emptyInput({ forward: true, sprint: true }),
+      1 / 60,
+      WORLD_BOXES,
+      LEDGE_SURFACES,
+      WORLD_SLOPES,
+      CLIMBS,
+    );
+  }
+  assert.equal(state.isSprinting, true);
+  assert.ok(state.sprintAccelTimer > 0.5);
+
+  // Turning while sprinting builds turnLean and rolls camera into turn
+  for (let i = 0; i < 6; i++) {
+    state.yaw += 0.04;
+    stepParkourPhysics(
+      state,
+      emptyInput({ forward: true, sprint: true }),
+      1 / 60,
+      WORLD_BOXES,
+      LEDGE_SURFACES,
+      WORLD_SLOPES,
+      CLIMBS,
+    );
+  }
+  assert.ok(state.turnLean > 0.15, `expected positive turnLean on left turn, got ${state.turnLean}`);
+  assert.ok(state.cameraRoll > 0.005, `expected camera roll into turn, got ${state.cameraRoll}`);
+
+  // Releasing movement at sprint speed triggers skid stop
+  const skidEv = stepParkourPhysics(
+    state,
+    emptyInput(),
+    1 / 60,
+    WORLD_BOXES,
+    LEDGE_SURFACES,
+    WORLD_SLOPES,
+    CLIMBS,
+  );
+  assert.equal(skidEv.startedSkid, true);
+  assert.ok(state.skidTimer > 0.3);
+  assert.ok(state.cameraPitchImpulse < 0, 'expected slight lean-back pitch impulse on skid');
+
+  // New directional input cancels skid stop immediately
+  stepParkourPhysics(
+    state,
+    emptyInput({ forward: true }),
+    1 / 60,
+    WORLD_BOXES,
+    LEDGE_SURFACES,
+    WORLD_SLOPES,
+    CLIMBS,
+  );
+  assert.equal(state.skidTimer, 0);
+});
+
+test('Move 1: run jump vs short jump and light (0.2s, speed kept) vs hard (0.5s, crouch) landings', () => {
+  // 1) Stationary jump -> short jump; sprinting jump -> run jump
+  const shortJump = createInitialPlayerState(4.5, 0, 7.0, 0);
+  stepParkourPhysics(
+    shortJump,
+    emptyInput({ jumpJustPressed: true, jumpHeld: true }),
+    1 / 60,
+    WORLD_BOXES,
+    LEDGE_SURFACES,
+    WORLD_SLOPES,
+    CLIMBS,
+  );
+  assert.equal(shortJump.jumpKind, 'short');
+
+  const runJump = createInitialPlayerState(4.5, 0, 7.0, 0);
+  runJump.vx = 0;
+  runJump.vz = -5.5;
+  runJump.isSprinting = true;
+  stepParkourPhysics(
+    runJump,
+    emptyInput({ forward: true, sprint: true, jumpJustPressed: true, jumpHeld: true }),
+    1 / 60,
+    WORLD_BOXES,
+    LEDGE_SURFACES,
+    WORLD_SLOPES,
+    CLIMBS,
+  );
+  assert.equal(runJump.jumpKind, 'run');
+
+  // 2) Light landing (~0.45m drop) -> 0.2s recovery, speed kept 100%
+  const lightLand = createInitialPlayerState(4.5, 0.45, 7.0, 0);
+  lightLand.moveState = 'airborne';
+  lightLand.isGrounded = false;
+  lightLand.fallPeakY = 0.45;
+  lightLand.sprintBlend = 1;
+  lightLand.isSprinting = true;
+  lightLand.vz = -5.2;
+  lightLand.vy = -5.0;
+  lightLand.peakFallSpeed = 5.0;
+  let lightEv = stepParkourPhysics(
+    lightLand,
+    emptyInput({ forward: true, sprint: true }),
+    1 / 60,
+    WORLD_BOXES,
+    LEDGE_SURFACES,
+    WORLD_SLOPES,
+    CLIMBS,
+  );
+  for (let i = 0; i < 20 && lightEv.landedKind === 'none'; i++) {
+    lightEv = stepParkourPhysics(
+      lightLand,
+      emptyInput({ forward: true, sprint: true }),
+      1 / 60,
+      WORLD_BOXES,
+      LEDGE_SURFACES,
+      WORLD_SLOPES,
+      CLIMBS,
+    );
+  }
+  assert.equal(lightEv.landedKind, 'light');
+  assert.ok(Math.abs(lightLand.landingRecoveryDuration - 0.2) < 1e-6);
+  assert.ok(Math.hypot(lightLand.vx, lightLand.vz) >= 4.8, 'expected light landing to keep horizontal speed');
+
+  // 3) Hard landing (1.25m drop, < 1.6m splat threshold) -> 0.5s crouch recovery + speed dampened
+  const hardLand = createInitialPlayerState(4.5, 1.25, 7.0, 0);
+  hardLand.moveState = 'airborne';
+  hardLand.isGrounded = false;
+  hardLand.fallPeakY = 1.25;
+  hardLand.vz = -5.2;
+  hardLand.vy = -8.0;
+  hardLand.peakFallSpeed = 8.0;
+  let hardEv = stepParkourPhysics(
+    hardLand,
+    emptyInput(),
+    1 / 60,
+    WORLD_BOXES,
+    LEDGE_SURFACES,
+    WORLD_SLOPES,
+    CLIMBS,
+  );
+  for (let i = 0; i < 25 && hardEv.landedKind === 'none'; i++) {
+    hardEv = stepParkourPhysics(
+      hardLand,
+      emptyInput(),
+      1 / 60,
+      WORLD_BOXES,
+      LEDGE_SURFACES,
+      WORLD_SLOPES,
+      CLIMBS,
+    );
+  }
+  assert.equal(hardEv.landedKind, 'hard');
+  assert.equal(hardLand.moveState, 'grounded');
+  assert.ok(Math.abs(hardLand.landingRecoveryDuration - 0.5) < 1e-6);
+  assert.ok(Math.hypot(hardLand.vx, hardLand.vz) < 3.5, 'expected hard landing to damp horizontal speed');
+  for (let i = 0; i < 8; i++) {
+    stepParkourPhysics(hardLand, emptyInput(), 1 / 60, WORLD_BOXES, LEDGE_SURFACES, WORLD_SLOPES, CLIMBS);
+  }
+  assert.ok(hardLand.eyeHeight < STAND_EYE_HEIGHT - 0.15, 'expected lowered crouch eye height during hard landing recovery');
+});
+
+test('Move 2: sprint diveRoll over open ground & low obstacle retains ~70% exit speed and maps diveRoll clip', () => {
+  // 1) Dive roll triggered by rollJustPressed while sprinting -> enters diveRoll and exits at ~70% speed
+  const sprintRoll = createInitialPlayerState(4.5, 0, 7.0, 0);
+  for (let i = 0; i < 40; i++) {
+    stepParkourPhysics(
+      sprintRoll,
+      emptyInput({ forward: true, sprint: true }),
+      1 / 60,
+      WORLD_BOXES,
+      LEDGE_SURFACES,
+      WORLD_SLOPES,
+      CLIMBS,
+    );
+  }
+  const entrySpeed = Math.hypot(sprintRoll.vx, sprintRoll.vz);
+  assert.ok(entrySpeed >= 5.2, `expected sprint speed >= 5.2 before diveRoll, got ${entrySpeed}`);
+
+  const diveEv = stepParkourPhysics(
+    sprintRoll,
+    emptyInput({ forward: true, sprint: true, rollJustPressed: true }),
+    1 / 60,
+    WORLD_BOXES,
+    LEDGE_SURFACES,
+    WORLD_SLOPES,
+    CLIMBS,
+  );
+  assert.equal(diveEv.startedRoll, true);
+  assert.equal(diveEv.startedDiveRoll, true);
+  assert.equal(sprintRoll.moveState, 'diveRoll');
+  assert.equal(
+    mapMovementStateToClip(sprintRoll.moveState, 6.0, 0.8, 0),
+    'diveRoll',
+  );
+
+  // Step through full 0.56s diveRoll -> lands upright and retains ~70% exit speed
+  for (let i = 0; i < 40 && sprintRoll.moveState === 'diveRoll'; i++) {
+    stepParkourPhysics(
+      sprintRoll,
+      emptyInput({ forward: true, sprint: true }),
+      1 / 60,
+      WORLD_BOXES,
+      LEDGE_SURFACES,
+      WORLD_SLOPES,
+      CLIMBS,
+    );
+  }
+  assert.equal(sprintRoll.moveState, 'grounded');
+  const exitSpeed = Math.hypot(sprintRoll.vx, sprintRoll.vz);
+  assert.ok(
+    exitSpeed >= 4.4 && exitSpeed <= 6.3,
+    `expected ~70% exit speed (>= 4.4 m/s), got ${exitSpeed}`,
+  );
+
+  // 2) Approaching low hurdle vault_1 and pressing roll dives cleanly over it
+  const vaultBox = WORLD_BOXES.find((b) => b.id === 'vault_1')!;
+  const hurdleDive = createInitialPlayerState(
+    vaultBox.x,
+    0,
+    vaultBox.z + vaultBox.d * 0.5 + 0.65,
+    0,
+  );
+  hurdleDive.vz = -5.6;
+  hurdleDive.isSprinting = true;
+  hurdleDive.sprintBlend = 1;
+  const hurdleEv = stepParkourPhysics(
+    hurdleDive,
+    emptyInput({ forward: true, sprint: true, rollJustPressed: true }),
+    1 / 60,
+    WORLD_BOXES,
+    LEDGE_SURFACES,
+    WORLD_SLOPES,
+    CLIMBS,
+  );
+  assert.equal(hurdleEv.startedDiveRoll, true);
+  assert.equal(hurdleDive.diveClearBoxId, vaultBox.id);
+  for (let i = 0; i < 36; i++) {
+    stepParkourPhysics(
+      hurdleDive,
+      emptyInput({ forward: true, sprint: true }),
+      1 / 60,
+      WORLD_BOXES,
+      LEDGE_SURFACES,
+      WORLD_SLOPES,
+      CLIMBS,
+    );
+  }
+  assert.ok(
+    hurdleDive.z < vaultBox.z - vaultBox.d * 0.5,
+    `expected diveRoll to clear low hurdle vault_1 (z=${hurdleDive.z} vs boxZ=${vaultBox.z})`,
+  );
+
+  // 3) High breakfall roll also preserves ~70% exit speed and completes 360deg forward pitch
+  const breakfall = createInitialPlayerState(4.5, 2.5, 7.0, 0);
+  breakfall.moveState = 'airborne';
+  breakfall.isGrounded = false;
+  breakfall.fallPeakY = 2.5;
+  breakfall.vz = -5.4;
+  breakfall.vy = -8.5;
+  breakfall.peakFallSpeed = 8.5;
+  let rollTriggered = false;
+  for (let i = 0; i < 40; i++) {
+    const ev = stepParkourPhysics(
+      breakfall,
+      emptyInput({ rollJustPressed: i >= 10 && i <= 16 }),
+      1 / 60,
+      WORLD_BOXES,
+      LEDGE_SURFACES,
+      WORLD_SLOPES,
+      CLIMBS,
+    );
+    if (ev.startedRoll) {
+      rollTriggered = true;
+      assert.equal(ev.startedDiveRoll, false);
+      break;
+    }
+  }
+  assert.equal(rollTriggered, true);
+  assert.equal(breakfall.moveState, 'rolling');
+  assert.ok(breakfall.rollExitSpeed >= 4.4);
+  assert.ok(
+    Math.abs(computeForwardRollPitch(0.5) + Math.PI) < 0.05,
+    'expected forward nose-down pitch rotation during roll',
+  );
+});
+
+test('Move 3: selects speedVault, lazyVault, or kongVault by speed & geometry with real surface IK target', () => {
+  // 1) Running speed on waist-high vault_1 -> speedVault (0.55s) with hand target on obstacle topY
+  const vault1 = WORLD_BOXES.find((b) => b.id === 'vault_1')!;
+  const speedState = createInitialPlayerState(0, 0, vault1.z + vault1.d * 0.5 + 0.55, 0);
+  speedState.vz = -5.6;
+  speedState.sprintBlend = 0.8;
+  speedState.isSprinting = true;
+  const speedEv = stepParkourPhysics(
+    speedState,
+    emptyInput({ forward: true, sprint: true, vaultJustPressed: true }),
+    1 / 60,
+    WORLD_BOXES,
+    LEDGE_SURFACES,
+    WORLD_SLOPES,
+    CLIMBS,
+  );
+  assert.equal(speedEv.vaulted, true);
+  assert.equal(speedEv.vaultedVariant, 'speedVault');
+  assert.equal(speedState.moveState, 'speedVault');
+  assert.ok(Math.abs(speedState.transitionDuration - 0.55) < 1e-6);
+  assert.ok(speedState.vaultHandTarget !== null);
+  assert.ok(
+    Math.abs(speedState.vaultHandTarget.y - (vault1.y + vault1.h * 0.5)) < 1e-4,
+    'expected vaultHandTarget.y on real obstacle top surface',
+  );
+  assert.equal(
+    mapMovementStateToClip(speedState.moveState, 5.5, 0.8, 0),
+    'speedVault',
+  );
+
+  // Finish speedVault -> keeps sprint exit speed (>= 5.4 m/s)
+  for (let i = 0; i < 40 && speedState.moveState === 'speedVault'; i++) {
+    stepParkourPhysics(speedState, emptyInput({ forward: true, sprint: true }), 1 / 60, WORLD_BOXES, LEDGE_SURFACES, WORLD_SLOPES, CLIMBS);
+  }
+  assert.ok(Math.hypot(speedState.vx, speedState.vz) >= 5.3, 'expected speedVault to preserve exit speed');
+  assert.equal(speedState.vaultHandTarget, null);
+
+  // 2) Chest-high vault_lazy_1 at running speed -> lazyVault (0.7s)
+  const lazyBox = WORLD_BOXES.find((b) => b.id === 'vault_lazy_1')!;
+  const lazyState = createInitialPlayerState(0, 0, lazyBox.z + lazyBox.d * 0.5 + 0.55, 0);
+  lazyState.vz = -4.8;
+  const lazyEv = stepParkourPhysics(
+    lazyState,
+    emptyInput({ forward: true, vaultJustPressed: true }),
+    1 / 60,
+    WORLD_BOXES,
+    LEDGE_SURFACES,
+    WORLD_SLOPES,
+    CLIMBS,
+  );
+  assert.equal(lazyEv.vaultedVariant, 'lazyVault');
+  assert.equal(lazyState.moveState, 'lazyVault');
+  assert.ok(Math.abs(lazyState.transitionDuration - 0.7) < 1e-6);
+  assert.equal(
+    mapMovementStateToClip(lazyState.moveState, 4.8, 0.4, 0),
+    'lazyVault',
+  );
+
+  // 3) Wide/low vault_kong_1 at sprint speed -> kongVault (0.7s) and chains into diveRoll when roll buffered
+  const kongBox = WORLD_BOXES.find((b) => b.id === 'vault_kong_1')!;
+  const kongState = createInitialPlayerState(0, 0, kongBox.z + kongBox.d * 0.5 + 0.55, 0);
+  kongState.vz = -6.1;
+  kongState.sprintBlend = 1;
+  kongState.isSprinting = true;
+  const kongEv = stepParkourPhysics(
+    kongState,
+    emptyInput({ forward: true, sprint: true, jumpJustPressed: true, jumpHeld: true }),
+    1 / 60,
+    WORLD_BOXES,
+    LEDGE_SURFACES,
+    WORLD_SLOPES,
+    CLIMBS,
+  );
+  assert.equal(kongEv.vaultedVariant, 'kongVault');
+  assert.equal(kongState.moveState, 'kongVault');
+  assert.ok(Math.abs(kongState.transitionDuration - 0.7) < 1e-6);
+  assert.equal(
+    mapMovementStateToClip(kongState.moveState, 6.1, 1, 0),
+    'kongVault',
+  );
+
+  let chainedDiveRoll = false;
+  for (let i = 0; i < 48; i++) {
+    const ev = stepParkourPhysics(
+      kongState,
+      emptyInput({ forward: true, sprint: true, rollJustPressed: i === 38 }),
+      1 / 60,
+      WORLD_BOXES,
+      LEDGE_SURFACES,
+      WORLD_SLOPES,
+      CLIMBS,
+    );
+    if (ev.startedDiveRoll) {
+      chainedDiveRoll = true;
+      break;
+    }
+  }
+  assert.equal(chainedDiveRoll, true, 'expected buffered roll at end of kongVault to chain into diveRoll');
+});
+
+test('Move 4: ledgeCatch (0.15s) -> braceHang vs free hanging stamina drain and 0.75 m/s shimmy', () => {
+  // 1) Wall-backed ledge (ledge_mantle_1) enters ledgeCatch for 0.15s, then braceHang with braceScrape cue
+  const mantleLedge = LEDGE_SURFACES.find((l) => l.id === 'ledge_mantle_1')!;
+  const braceState = createInitialPlayerState(
+    mantleLedge.cx,
+    mantleLedge.topY - 1.35,
+    mantleLedge.cz + 0.52,
+    0,
+  );
+  braceState.moveState = 'airborne';
+  braceState.isGrounded = false;
+  const catchEv = stepParkourPhysics(
+    braceState,
+    emptyInput({ grabHeld: true, grabJustPressed: true }),
+    1 / 60,
+    WORLD_BOXES,
+    LEDGE_SURFACES,
+    WORLD_SLOPES,
+    CLIMBS,
+  );
+  assert.equal(catchEv.grabbedLedge, true);
+  assert.equal(braceState.moveState, 'ledgeCatch');
+  assert.equal(
+    mapMovementStateToClip(braceState.moveState, 0, 0, 0),
+    'ledgeCatch',
+  );
+
+  let scraped = false;
+  for (let i = 0; i < 12; i++) {
+    const ev = stepParkourPhysics(
+      braceState,
+      emptyInput({ grabHeld: true }),
+      1 / 60,
+      WORLD_BOXES,
+      LEDGE_SURFACES,
+      WORLD_SLOPES,
+      CLIMBS,
+    );
+    if (ev.braceScraped) scraped = true;
+  }
+  assert.equal(scraped, true, 'expected braceScrape audio trigger after 0.15s catch');
+  assert.equal(braceState.moveState, 'braceHang');
+  assert.equal(
+    mapMovementStateToClip(braceState.moveState, 0, 0, 0),
+    'braceHang',
+  );
+
+  // 2) Open-air overhanging beam (ledge_free_hang_1) enters free 'hanging' after 0.15s and drains faster
+  const freeLedge = LEDGE_SURFACES.find((l) => l.id === 'ledge_free_hang_1')!;
+  const freeState = createInitialPlayerState(
+    freeLedge.cx,
+    freeLedge.topY - 1.35,
+    freeLedge.cz + 0.52,
+    0,
+  );
+  freeState.moveState = 'airborne';
+  freeState.isGrounded = false;
+  stepParkourPhysics(
+    freeState,
+    emptyInput({ grabHeld: true, grabJustPressed: true }),
+    1 / 60,
+    WORLD_BOXES,
+    LEDGE_SURFACES,
+    WORLD_SLOPES,
+    CLIMBS,
+  );
+  for (let i = 0; i < 12; i++) {
+    stepParkourPhysics(
+      freeState,
+      emptyInput({ grabHeld: true }),
+      1 / 60,
+      WORLD_BOXES,
+      LEDGE_SURFACES,
+      WORLD_SLOPES,
+      CLIMBS,
+    );
+  }
+  assert.equal(freeState.moveState, 'hanging');
+  assert.equal(
+    mapMovementStateToClip(freeState.moveState, 0, 0, 0),
+    'hang',
+  );
+
+  const braceStartStamina = braceState.stamina;
+  const freeStartStamina = freeState.stamina;
+  for (let i = 0; i < 60; i++) {
+    stepParkourPhysics(braceState, emptyInput({ grabHeld: true }), 1 / 60, WORLD_BOXES, LEDGE_SURFACES, WORLD_SLOPES, CLIMBS);
+    stepParkourPhysics(freeState, emptyInput({ grabHeld: true }), 1 / 60, WORLD_BOXES, LEDGE_SURFACES, WORLD_SLOPES, CLIMBS);
+  }
+  const braceDrain = braceStartStamina - braceState.stamina;
+  const freeDrain = freeStartStamina - freeState.stamina;
+  assert.ok(freeDrain > braceDrain + 4.0, `expected free hang drain (${freeDrain}) > brace hang drain (${braceDrain})`);
+
+  // 3) Shimmy maintains 0.75 m/s along ledge and maps shimmy clip
+  assert.equal(SHIMMY_SPEED, 0.75);
+  const preU = braceState.ledgeU;
+  for (let i = 0; i < 60; i++) {
+    stepParkourPhysics(braceState, emptyInput({ grabHeld: true, right: true }), 1 / 60, WORLD_BOXES, LEDGE_SURFACES, WORLD_SLOPES, CLIMBS);
+  }
+  assert.ok(Math.abs(braceState.ledgeU - preU - 0.75) < 0.04, `expected ~0.75m shimmy in 1s, got ${braceState.ledgeU - preU}`);
+  assert.equal(
+    mapMovementStateToClip(braceState.moveState, 0.75, 0, 0),
+    'shimmy',
+  );
+});
+
+test('Move 5: ledgeHop (0.15s windup -> sideways/upward catch within 2.55m/1.22m) and dropToHang from top edge', () => {
+  // 1) Sideways + slight up ledge hop: right end of ledge_catch_pad (+15.1, cz=-16.7, topY=2.38) -> ledge_hop_side (topY=3.14)
+  const pad = LEDGE_SURFACES.find((l) => l.id === 'ledge_catch_pad')!;
+  const hopState = createInitialPlayerState(15.1, pad.topY - 1.35, pad.cz - 0.52, Math.PI);
+  hopState.moveState = 'airborne';
+  hopState.isGrounded = false;
+  stepParkourPhysics(
+    hopState,
+    emptyInput({ grabHeld: true, grabJustPressed: true }),
+    1 / 60,
+    WORLD_BOXES,
+    LEDGE_SURFACES,
+    WORLD_SLOPES,
+    CLIMBS,
+  );
+  assert.equal(hopState.activeLedgeId, 'ledge_catch_pad');
+
+  // Initiate hop toward +X (camera left while facing +Z wall)
+  const startHopEv = stepParkourPhysics(
+    hopState,
+    emptyInput({ grabHeld: true, left: true, jumpJustPressed: true, jumpHeld: true }),
+    1 / 60,
+    WORLD_BOXES,
+    LEDGE_SURFACES,
+    WORLD_SLOPES,
+    CLIMBS,
+  );
+  assert.equal(startHopEv.startedLedgeHop, true);
+  assert.equal(hopState.moveState, 'ledgeHop');
+  assert.equal(hopState.ledgeHopPhase, 'windup');
+  assert.equal(mapMovementStateToClip(hopState.moveState, 0, 0, 0), 'ledgeHop');
+
+  // Verify wind-up holds for 0.15s, then launches into 'air' and catches ledge_hop_side
+  let hoppedToSide = false;
+  let sawAirPhase = false;
+  for (let i = 0; i < 60; i++) {
+    const ev = stepParkourPhysics(
+      hopState,
+      emptyInput({ grabHeld: true }),
+      1 / 60,
+      WORLD_BOXES,
+      LEDGE_SURFACES,
+      WORLD_SLOPES,
+      CLIMBS,
+    );
+    const curState: string = hopState.moveState;
+    const curPhase: string = hopState.ledgeHopPhase;
+    const curLedge: string | null = hopState.activeLedgeId;
+    if (curState === 'ledgeHop' && curPhase === 'air') {
+      sawAirPhase = true;
+    }
+    if (ev.grabbedLedge && curLedge === 'ledge_hop_side') {
+      hoppedToSide = true;
+      break;
+    }
+  }
+  assert.equal(sawAirPhase, true);
+  assert.equal(hoppedToSide, true);
+  assert.equal(hopState.moveState, 'ledgeCatch');
+
+  // 2) Upward ledge hop: ledge_hop_south (topY=3.14) -> ledge_hop_upper (topY=4.23, +1.09m)
+  const southLedge = LEDGE_SURFACES.find((l) => l.id === 'ledge_hop_south')!;
+  const upState = createInitialPlayerState(southLedge.cx, southLedge.topY - 1.35, southLedge.cz + 0.5, 0);
+  upState.moveState = 'airborne';
+  upState.isGrounded = false;
+  stepParkourPhysics(
+    upState,
+    emptyInput({ grabHeld: true, grabJustPressed: true }),
+    1 / 60,
+    WORLD_BOXES,
+    LEDGE_SURFACES,
+    WORLD_SLOPES,
+    CLIMBS,
+  );
+  assert.equal(upState.activeLedgeId, 'ledge_hop_south');
+
+  const upStartEv = stepParkourPhysics(
+    upState,
+    emptyInput({ grabHeld: true, forward: true, jumpJustPressed: true, jumpHeld: true }),
+    1 / 60,
+    WORLD_BOXES,
+    LEDGE_SURFACES,
+    WORLD_SLOPES,
+    CLIMBS,
+  );
+  assert.equal(upStartEv.startedLedgeHop, true);
+  let reachedUpper = false;
+  for (let i = 0; i < 60; i++) {
+    const ev = stepParkourPhysics(
+      upState,
+      emptyInput({ grabHeld: true }),
+      1 / 60,
+      WORLD_BOXES,
+      LEDGE_SURFACES,
+      WORLD_SLOPES,
+      CLIMBS,
+    );
+    const curLedge: string | null = upState.activeLedgeId;
+    if (ev.grabbedLedge && curLedge === 'ledge_hop_upper') {
+      reachedUpper = true;
+      break;
+    }
+  }
+  assert.equal(reachedUpper, true);
+
+  // 3) Out-of-range check: middle of ledge_catch_pad (x=12.0 -> 5.6m away from ledge_hop_side) falls back to ledgeJumped
+  const farState = createInitialPlayerState(12.0, pad.topY - 1.35, pad.cz - 0.52, Math.PI);
+  farState.moveState = 'airborne';
+  farState.isGrounded = false;
+  stepParkourPhysics(
+    farState,
+    emptyInput({ grabHeld: true, grabJustPressed: true }),
+    1 / 60,
+    WORLD_BOXES,
+    LEDGE_SURFACES,
+    WORLD_SLOPES,
+    CLIMBS,
+  );
+  const farEv = stepParkourPhysics(
+    farState,
+    emptyInput({ grabHeld: true, left: true, jumpJustPressed: true, jumpHeld: true }),
+    1 / 60,
+    WORLD_BOXES,
+    LEDGE_SURFACES,
+    WORLD_SLOPES,
+    CLIMBS,
+  );
+  assert.equal(farEv.startedLedgeHop, false);
+  assert.equal(farEv.ledgeJumped, true);
+
+  // 4) dropToHang: stand on top edge of wall_mantle (topY=2.68, cz=-3.9) and tap Crouch -> lowers into ledgeCatch -> braceHang
+  const mantleLedge = LEDGE_SURFACES.find((l) => l.id === 'ledge_mantle_1')!;
+  const dropState = createInitialPlayerState(mantleLedge.cx, mantleLedge.topY, mantleLedge.cz - 0.45, Math.PI);
+  const dropStartEv = stepParkourPhysics(
+    dropState,
+    emptyInput({ crouchJustPressed: true }),
+    1 / 60,
+    WORLD_BOXES,
+    LEDGE_SURFACES,
+    WORLD_SLOPES,
+    CLIMBS,
+  );
+  assert.equal(dropStartEv.startedDropToHang, true);
+  assert.equal(dropState.moveState, 'dropToHang');
+  assert.equal(mapMovementStateToClip(dropState.moveState, 0, 0, 0), 'dropToHang');
+
+  let caughtFromDrop = false;
+  for (let i = 0; i < 45; i++) {
+    const ev = stepParkourPhysics(
+      dropState,
+      emptyInput(),
+      1 / 60,
+      WORLD_BOXES,
+      LEDGE_SURFACES,
+      WORLD_SLOPES,
+      CLIMBS,
+    );
+    if (ev.grabbedLedge) caughtFromDrop = true;
+    if ((dropState.moveState as string) === 'braceHang') break;
+  }
+  assert.equal(caughtFromDrop, true);
+  assert.equal(dropState.moveState, 'braceHang');
+  assert.equal(dropState.activeLedgeId, 'ledge_mantle_1');
+});
+
+import {
+  BALANCE_CROUCH_DURATION,
+  FAST_MANTLE_DURATION,
+  SLOW_MANTLE_DURATION,
+  WALL_POP_ENABLED,
+} from './parkourPhysics';
+
+test('Move 6: fast (0.7s) vs slow (1.15s) mantle, effort pause, 0.3s top balanceCrouch, and WALL_POP_ENABLED=false', () => {
+  // 1) Wall-pop / tic-tac / wall-run stay strictly disabled
+  assert.equal(WALL_POP_ENABLED, false);
+  assert.equal(FAST_MANTLE_DURATION, 0.7);
+  assert.equal(SLOW_MANTLE_DURATION, 1.15);
+  assert.equal(BALANCE_CROUCH_DURATION, 0.3);
+
+  // 2) Running ledgeCatch (preCatchHorizSpeed >= 3.2) -> fast mantle (0.7s) + 'mantle' clip
+  const mantleLedge = LEDGE_SURFACES.find((l) => l.id === 'ledge_mantle_1')!;
+  const fastState = createInitialPlayerState(
+    mantleLedge.cx,
+    mantleLedge.topY - 1.35,
+    mantleLedge.cz + 0.52,
+    0,
+  );
+  fastState.moveState = 'airborne';
+  fastState.isGrounded = false;
+  fastState.vz = -4.2;
+  const catchEv = stepParkourPhysics(
+    fastState,
+    emptyInput({ grabHeld: true, grabJustPressed: true, forward: true }),
+    1 / 60,
+    WORLD_BOXES,
+    LEDGE_SURFACES,
+    WORLD_SLOPES,
+    CLIMBS,
+  );
+  assert.equal(catchEv.grabbedLedge, true);
+  assert.equal(fastState.moveState, 'ledgeCatch');
+
+  const fastMantleEv = stepParkourPhysics(
+    fastState,
+    emptyInput({ grabHeld: true, forward: true }),
+    1 / 60,
+    WORLD_BOXES,
+    LEDGE_SURFACES,
+    WORLD_SLOPES,
+    CLIMBS,
+  );
+  assert.equal(fastMantleEv.mantled, true);
+  assert.equal(fastMantleEv.mantleVariant, 'fast');
+  assert.equal(fastState.mantleVariant, 'fast');
+  assert.equal(fastState.transitionDuration, 0.7);
+  assert.equal(
+    mapMovementStateToClip(fastState.moveState, 0, 0, 0, { mantleVariant: 'fast' }),
+    'mantle',
+  );
+
+  // Complete fast mantle -> enters 0.3s balanceCrouch and caps eye height / clip
+  for (let i = 0; i < 60 && (fastState.moveState as string) === 'mantling'; i++) {
+    stepParkourPhysics(
+      fastState,
+      emptyInput(),
+      1 / 60,
+      WORLD_BOXES,
+      LEDGE_SURFACES,
+      WORLD_SLOPES,
+      CLIMBS,
+    );
+  }
+  assert.equal(fastState.isGrounded, true);
+  assert.ok(Math.abs(fastState.balanceCrouchTimer - 0.3) < 0.02);
+  assert.equal(
+    mapMovementStateToClip(fastState.moveState, 0, 0, 0, {
+      mantleVariant: 'fast',
+      balanceCrouchTimer: fastState.balanceCrouchTimer,
+    }),
+    'balanceCrouch',
+  );
+  // Step half-way into balanceCrouch -> eyeHeight drops toward crouch
+  for (let i = 0; i < 8; i++) {
+    stepParkourPhysics(
+      fastState,
+      emptyInput(),
+      1 / 60,
+      WORLD_BOXES,
+      LEDGE_SURFACES,
+      WORLD_SLOPES,
+      CLIMBS,
+    );
+  }
+  assert.ok(fastState.eyeHeight < STAND_EYE_HEIGHT - 0.08);
+  // Complete remainder of 0.3s -> returns to normal grounded stance
+  for (let i = 0; i < 20; i++) {
+    stepParkourPhysics(
+      fastState,
+      emptyInput(),
+      1 / 60,
+      WORLD_BOXES,
+      LEDGE_SURFACES,
+      WORLD_SLOPES,
+      CLIMBS,
+    );
+  }
+  assert.equal(fastState.balanceCrouchTimer, 0);
+
+  // 3) Stationary hang -> slow mantle (1.15s) + 'mantleSlow' clip + mid-pull effort pause
+  const slowState = createInitialPlayerState(
+    mantleLedge.cx,
+    mantleLedge.topY - 1.35,
+    mantleLedge.cz + 0.52,
+    0,
+  );
+  slowState.moveState = 'airborne';
+  slowState.isGrounded = false;
+  stepParkourPhysics(
+    slowState,
+    emptyInput({ grabHeld: true, grabJustPressed: true }),
+    1 / 60,
+    WORLD_BOXES,
+    LEDGE_SURFACES,
+    WORLD_SLOPES,
+    CLIMBS,
+  );
+  for (let i = 0; i < 12; i++) {
+    stepParkourPhysics(
+      slowState,
+      emptyInput({ grabHeld: true }),
+      1 / 60,
+      WORLD_BOXES,
+      LEDGE_SURFACES,
+      WORLD_SLOPES,
+      CLIMBS,
+    );
+  }
+  assert.equal(slowState.moveState, 'braceHang');
+
+  const slowEv = stepParkourPhysics(
+    slowState,
+    emptyInput({ grabHeld: true, forward: true }),
+    1 / 60,
+    WORLD_BOXES,
+    LEDGE_SURFACES,
+    WORLD_SLOPES,
+    CLIMBS,
+  );
+  assert.equal(slowEv.mantled, true);
+  assert.equal(slowEv.mantleVariant, 'slow');
+  assert.equal(slowState.transitionDuration, 1.15);
+  assert.equal(
+    mapMovementStateToClip(slowState.moveState, 0, 0, 0, { mantleVariant: 'slow' }),
+    'mantleSlow',
+  );
+
+  // Verify slow effort pause: midpoint forward progress slows near rawT = 0.5 compared to rawT = 0.25 -> 0.5 vs 0.5 -> 0.75
+  const startZ = slowState.transitionStart.z;
+  const endZ = slowState.transitionEnd.z;
+  let zAtQuarter = startZ;
+  let zAtHalf = startZ;
+  let zAtThreeQuarter = startZ;
+  for (let i = 0; i < 69; i++) {
+    stepParkourPhysics(
+      slowState,
+      emptyInput(),
+      1 / 60,
+      WORLD_BOXES,
+      LEDGE_SURFACES,
+      WORLD_SLOPES,
+      CLIMBS,
+    );
+    const prog = slowState.transitionTimer / slowState.transitionDuration;
+    if (Math.abs(prog - 0.25) < 0.02) zAtQuarter = slowState.z;
+    if (Math.abs(prog - 0.5) < 0.02) zAtHalf = slowState.z;
+    if (Math.abs(prog - 0.75) < 0.02) zAtThreeQuarter = slowState.z;
+  }
+  const midAdvance = Math.abs(zAtHalf - zAtQuarter);
+  const pushAdvance = Math.abs(zAtThreeQuarter - zAtHalf);
+  assert.ok(Math.abs(endZ - startZ) > 0.2);
+  assert.ok(
+    midAdvance < pushAdvance || midAdvance < Math.abs(endZ - startZ) * 0.35,
+    `expected mid-pull effort pause before push-up (mid=${midAdvance}, push=${pushAdvance})`,
+  );
+
+  // 4) Landing directly on a narrow precision ledge (hop_bar_upper, d=0.45m) also triggers 0.3s balanceCrouch
+  const narrowBar = WORLD_BOXES.find((b) => b.id === 'hop_bar_upper')!;
+  const narrowLand = createInitialPlayerState(
+    narrowBar.x,
+    narrowBar.y + narrowBar.h * 0.5 + 0.35,
+    narrowBar.z,
+    0,
+  );
+  narrowLand.moveState = 'airborne';
+  narrowLand.isGrounded = false;
+  narrowLand.fallPeakY = narrowLand.y;
+  narrowLand.vy = -4.0;
+  narrowLand.peakFallSpeed = 4.0;
+  for (let i = 0; i < 30 && !narrowLand.isGrounded; i++) {
+    stepParkourPhysics(
+      narrowLand,
+      emptyInput(),
+      1 / 60,
+      WORLD_BOXES,
+      LEDGE_SURFACES,
+      WORLD_SLOPES,
+      CLIMBS,
+    );
+  }
+  assert.equal(narrowLand.isGrounded, true);
+  assert.ok(Math.abs(narrowLand.balanceCrouchTimer - 0.3) < 0.02);
+});
+
+
+
+
+
+
 
 
 

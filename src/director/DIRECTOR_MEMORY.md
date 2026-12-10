@@ -27,19 +27,24 @@ Read this file at the start of any task touching cutscenes, characters, or Direc
 - `pilot`: Ghost One UH-44 pilot (21-bone standard flight suit).
 - `runner`: Sector Runner (21-bone standard grey/amber jacket).
 
-## Animation Clips (`CHARACTER_CLIP_NAMES` in `src/game/characterClips.ts`)
-21 procedural clips driven by `HumanoidAnimationController` (maps standard semantic bones seamlessly onto both 21-bone rigs and the 60-bone Elias rig via `resolveRigBone`):
-`idle`, `walk`, `run`, `sprint`, `crouchIdle`, `crouchWalk`, `jump`, `fall`, `land`, `roll`, `slide`, `vault`, `mantle`, `hang`, `shimmyLeft`, `shimmyRight`, `climbUp`, `climbDown`, `balanceWalk`, `getUp`, `deadSplat`.
+## Animation Clips (`src/director/clips/*.clip.json`, `CHARACTER_CLIP_NAMES` in `src/game/characterClips.ts`)
+34 editable keyframe `.clip.json` files loaded dynamically through `src/director/clipLibrary.ts` (`localStorage` overrides + live rig reload via Director Mode `Clips` button / `ClipEditorModal.tsx`) and mapped seamlessly onto Elias's 60-bone rig (`resolveRigBone`):
+`idle`, `walk`, `run`, `sprint`, `skidStop`, `crouchIdle`, `crouchWalk`, `jump`, `jumpShort`, `fall`, `land`, `landHard`, `roll`, `diveRoll`, `vault`, `speedVault`, `lazyVault`, `kongVault`, `mantle`, `mantleSlow`, `balanceCrouch`, `hang`, `ledgeCatch`, `braceHang`, `ledgeHop`, `dropToHang`, `shimmy`, `pipeClimb`, `ladderClimb`, `ladderSlide`, `fenceClimb`, `collapsed`, `getUp`, `deadSplat`.
 
 ## Status & Progress Log
 - **Phases 1–6 (Complete & Verified)**: Scene JSON format (`act1_scene1_drop`), mobile timeline sheet, Free Cam, all 8 tracks, sound cues, Take Recorder (`Rec`), AI notes & JSON import/export.
 - **Pose Editor & Real-World Menu Update (Complete)**:
   - Unified 60-bone Elias rig (`src/game/eliasModel.ts`, `src/game/characterRig.ts`, `src/game/humanoidRig.ts`) across Title Screen, Main Menu, Act 1 cutscene, Director actors, and gameplay.
   - Real-world `title.scene.json` and `main-menu.scene.json` built on San Heredio Rooftop Overlook (`MENU_ROOFTOP_ORIGIN` in `worldBuilder.ts`) with custom `sunLight`, `rimLight`, `hemiLight`, PostFX, and smooth 1.15s Title -> Menu camera glide in `GameCanvas.tsx`.
-  - Blender-style mobile-first Pose Editor: 60-bone wireframe + clickable bone dots + XY/Z drag rotation gizmo (`SkeletonOverlay.tsx`), 2-bone IK solver (`ikSolver.ts`) for `leftHand`/`rightHand`/`leftFoot`/`rightFoot` with pole control, Head & Eyes Look-At, Finger Curl L/R, Mirror L↔R, Undo/Redo, Starter Presets, Breathing + Weight Shift overlay, Pose Library (`src/director/poses/*.pose.json` + localStorage), per-keyframe easing, Scene Switcher, Layout Guides, Look/Lighting/PostFX tab, and Still PNG (`1920x1080` & `1080x1920`, PS2 ON/OFF) + 360° WebM Turntable capture.
-  - Verified clean build (`tsc --noEmit`), 92/92 unit tests (`tsx --test`), and live desktop/mobile browser renders with zero runtime errors/warnings, unified 60-bone clip track mapping (`STANDARD_TO_60_BONE`), inward anatomical finger curl, top-horizon title framing, and compact single-row mobile Director topbar.
+  - Blender-style mobile-first Pose Editor (`SkeletonOverlay.tsx`), 2-bone IK solver (`ikSolver.ts`), Pose Library (`src/director/poses/*.pose.json`), Scene Switcher, Layout Guides, Look/Lighting/PostFX tab, Still PNG & 360° WebM Turntable capture, and live `Clips` Keyframe Editor (`ClipEditorModal.tsx`).
 - **Skinned 60-Bone Binding, Breathing & Act 1 Cabin Fixes (Complete & Verified)**:
-  - Fixed `buildCharacterSkinnedRig` in `src/game/characterRig.ts` so `mergeSkinnedParts` receives both `skel.boneIndexMap` (`StandardBoneName` keys) and `skel.boneIndexMap60` (`Elias60BoneName` keys), ensuring 0% of Elias's body vertices fall back to `root` (`0`).
-  - Removed non-uniform `spine_03` / `chestGroup` parent bone scaling from breathing (`ikSolver.ts`, `directorActors.ts`, `openingCutscene.ts`) and added clean bone-rest reset before clip evaluation in `directorActors.ts` so untracked bones never accumulate drift.
-  - Added external GLB alias mapping (`calf_l/r`, `fingers_01-03_l/r`) in `eliasModel.ts` (note: external `elias-ps2-rigged.glb` / `ELIAS_GLB_BASE64` has not been provided in the workspace yet, so the unified procedural 60-bone rig remains active with drop-in `loadEliasModel()` readiness).
-  - Fixed Act 1 helicopter cabin doorway (`openingCutscene.ts`): tightened fuselage sphere cutout, added solid interior bulkhead framing around a rectangular doorway (`z = [-0.10, +0.86]`) sealed completely by the sliding door when closed, and balanced warm/cool multi-light cabin illumination & interior material values.
+  - Zero fallback root weights in `mergeSkinnedParts`, zero scale-based chest breathing meltdown, bone-rest reset before clip evaluation, and sealed Act 1 helicopter cabin doorway.
+- **Parkour Animations + Mechanics (Complete & Verified)**:
+  - **Editable 34-Clip Library**: Converted all clips to `src/director/clips/*.clip.json`, wired `getClipDataMap(true)` live overrides and `world.reloadCharacterClips()`, plus `Clips` modal editor in Director Mode.
+  - **Locomotion, Jump & Land Upgrades**: `sprint` 0.8s acceleration burst + turn lean/bank, auto-cancelling `skidStop`, `run` vs `short` jump selection, `light` (`0.2s`, speed kept) vs `hard` (`0.5s`, crouch compression + dampened exit) landings, preserving `1.6m / 3.1m / 4.5m` drop rules.
+  - **`diveRoll` & Upgraded `roll`**: Forward sprint dive over open ground and low hurdles (`diveClearBoxId`), 360° pitch/arm reach, and `~70%` exit speed retention.
+  - **Vault Subtypes + Surface IK**: Automatic/contextual `speedVault` (`0.55s`), `lazyVault` (`0.70s` cross-arm), and `kongVault` (`0.70s` double-palm push + buffered `diveRoll` chain) with real obstacle surface hand IK targets (`vaultHandTarget`).
+  - **Ledge Catch, Brace Hang & Shimmy**: `ledgeCatch` (`0.15s`) -> wall-braced `braceHang` vs open-air free `hanging` (higher stamina drain) + `0.75 m/s` `shimmy` with foot/knee brace IK and `playBraceScrape()`.
+  - **Ledge Hop & Drop To Hang**: `ledgeHop` (`0.15s` windup + sideways/upward reach within `2.55m`/`1.22m`, falling back to `ledgeJump` out of range) and `dropToHang` from top edges (`crouchJustPressed`).
+  - **Mantle Speed Split, Top Balance & No Wall Pop**: `mantle` fast (`0.7s` from running catch) vs `mantleSlow` (`1.15s` from hang with mid-pull effort pause) -> `0.3s` top/precision `balanceCrouch`; `WALL_POP_ENABLED = false` stays off (no wall running, leaps, or kicks).
+

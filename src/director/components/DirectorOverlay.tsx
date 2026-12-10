@@ -30,6 +30,7 @@ import type {
   DirectorTrackId,
 } from '../types';
 import { BottomTimelineSheet } from './BottomTimelineSheet';
+import { ClipEditorModal } from './ClipEditorModal';
 import { FreeCamJoysticks } from './FreeCamJoysticks';
 import { ProjectExportModal } from './ProjectExportModal';
 import { SkeletonOverlay } from './SkeletonOverlay';
@@ -54,6 +55,7 @@ export function DirectorOverlay({
   const [sheetExpanded, setSheetExpanded] = useState(true);
   const [sheetHeight, setSheetHeight] = useState(240);
   const [exportModalOpen, setExportModalOpen] = useState(false);
+  const [clipEditorOpen, setClipEditorOpen] = useState(false);
   const [renderMenuOpen, setRenderMenuOpen] = useState(false);
   const [renderStatus, setRenderStatus] = useState<string | null>(null);
   const bump = () => setTick((v) => v + 1);
@@ -487,6 +489,20 @@ export function DirectorOverlay({
 
           <button
             type="button"
+            data-testid="director-clips-btn"
+            onClick={() => setClipEditorOpen(true)}
+            className={`min-h-[44px] px-2.5 flex items-center gap-1 text-xs font-mono-tabular uppercase border cursor-pointer ${
+              clipEditorOpen
+                ? 'bg-[#e02458] border-[#ff8aad] text-white font-semibold'
+                : 'bg-[#160b11]/90 border-[#4a2033] text-[#dfd1d8]'
+            }`}
+          >
+            <Film className="w-4 h-4 shrink-0 text-[#ff9bb8]" />
+            <span className="hidden sm:inline">Clips</span>
+          </button>
+
+          <button
+            type="button"
             data-testid="director-render-menu-btn"
             onClick={() => setRenderMenuOpen((v) => !v)}
             className={`min-h-[44px] px-2.5 flex items-center gap-1 text-xs font-mono-tabular uppercase border cursor-pointer ${
@@ -786,6 +802,13 @@ export function DirectorOverlay({
             }));
           }}
           onClose={() => setExportModalOpen(false)}
+        />
+      )}
+
+      {clipEditorOpen && (
+        <ClipEditorModal
+          onReloadClips={() => bridgeRef.current.reloadClipsFn?.()}
+          onClose={() => setClipEditorOpen(false)}
         />
       )}
     </div>

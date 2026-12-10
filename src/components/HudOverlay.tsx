@@ -1,6 +1,10 @@
 import { Pause, RotateCcw, SlidersHorizontal, Volume2, VolumeX, X } from 'lucide-react';
 import { RARITY_CONFIG } from '../game/extraction';
-import type { HudSnapshot } from '../game/types';
+import {
+  isHangingMoveState,
+  isRollingMoveState,
+  type HudSnapshot,
+} from '../game/types';
 
 interface HudOverlayProps {
   hud: HudSnapshot;
@@ -38,6 +42,7 @@ export function HudOverlay({
   onToggleMute,
   onDropLootIndex,
 }: HudOverlayProps) {
+  const isHanging = isHangingMoveState(hud.moveState);
   const stanceTag =
     hud.moveState === 'dead_splat'
       ? 'FATAL IMPACT'
@@ -45,31 +50,41 @@ export function HudOverlay({
         ? 'EXHAUSTED'
         : hud.moveState === 'getting_up'
           ? 'RECOVER'
-          : hud.moveState === 'rolling'
-            ? 'ROLL'
-            : hud.moveState === 'sliding' ||
-                hud.moveState === 'pipeSliding' ||
-                hud.moveState === 'ladderSliding'
-              ? 'SLIDE'
-              : hud.moveState === 'pipeClimbing'
-                ? hud.activeClimbKind === 'utility_pole'
-                  ? 'POLE'
-                  : 'PIPE'
-                : hud.moveState === 'ladderClimbing'
-                  ? 'LADDER'
-                  : hud.moveState === 'fenceClimbing'
-                    ? 'FENCE'
-                    : hud.moveState === 'fenceSwingOver'
-                      ? 'SWING'
-                      : hud.moveState === 'crouching'
-                        ? hud.stealthBlockedPrompt
-                          ? 'STEALTH · LOW'
-                          : 'STEALTH'
-                        : hud.moveState === 'hanging'
-                          ? 'HANG'
-                          : hud.isSprinting
-                            ? 'SPRINT'
-                            : null;
+          : hud.moveState === 'diveRoll'
+            ? 'DIVE ROLL'
+            : isRollingMoveState(hud.moveState)
+              ? 'ROLL'
+              : hud.moveState === 'sliding' ||
+                  hud.moveState === 'pipeSliding' ||
+                  hud.moveState === 'ladderSliding'
+                ? 'SLIDE'
+                : hud.moveState === 'pipeClimbing'
+                  ? hud.activeClimbKind === 'utility_pole'
+                    ? 'POLE'
+                    : 'PIPE'
+                  : hud.moveState === 'ladderClimbing'
+                    ? 'LADDER'
+                    : hud.moveState === 'fenceClimbing'
+                      ? 'FENCE'
+                      : hud.moveState === 'fenceSwingOver'
+                        ? 'SWING'
+                        : hud.moveState === 'crouching'
+                          ? hud.stealthBlockedPrompt
+                            ? 'STEALTH · LOW'
+                            : 'STEALTH'
+                          : hud.moveState === 'braceHang'
+                            ? 'BRACE HANG'
+                            : hud.moveState === 'ledgeCatch'
+                              ? 'CATCH'
+                              : hud.moveState === 'ledgeHop'
+                                ? 'LEDGE HOP'
+                                : hud.moveState === 'dropToHang'
+                                  ? 'DROP HANG'
+                                  : hud.moveState === 'hanging'
+                                    ? 'HANG'
+                                    : hud.isSprinting
+                                      ? 'SPRINT'
+                                      : null;
 
   const isActiveClimb =
     hud.moveState === 'pipeClimbing' ||
@@ -85,7 +100,7 @@ export function HudOverlay({
     hud.moveState === 'collapsed' ||
     hud.onElectrifiedFence ||
     hud.electricShockAlert ||
-    hud.moveState === 'hanging' ||
+    isHanging ||
     isActiveClimb ||
     hud.canRollPrompt ||
     Boolean(ext?.nearEvacPrompt) ||
@@ -339,7 +354,7 @@ export function HudOverlay({
           style={{
             backgroundColor: hud.canRollPrompt
               ? '#e05248'
-              : hud.moveState === 'hanging'
+              : isHanging
                 ? '#e02458'
                 : hud.nearPortalPrompt || ext?.nearEvacPrompt || ext?.nearLootPrompt
                   ? '#63d4b4'
@@ -396,7 +411,7 @@ export function HudOverlay({
                             : showMobileControls
                               ? 'Hold Slide · Tap Leap Off'
                               : 'W/S Climb · Hold Ctrl Slide · Space Leap'
-                          : hud.moveState === 'hanging'
+                          : isHanging
                             ? showMobileControls
                               ? `${hud.canMantlePrompt ? 'Stick Forward Mantle · ' : ''}Tap Jump Kick`
                               : `${hud.canMantlePrompt ? 'W Mantle · ' : ''}Tap Space Kick`

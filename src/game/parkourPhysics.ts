@@ -1,13 +1,17 @@
-import type {
-  ClimbFenceDef,
-  ClimbLadderDef,
-  ClimbPipeDef,
-  InputSnapshot,
-  LedgeSurface,
-  PhysicsEvents,
-  PlayerSimState,
-  WorldBox,
-  WorldSlope,
+import {
+  isHangingMoveState,
+  isRollingMoveState,
+  isVaultingMoveState,
+  type ClimbFenceDef,
+  type ClimbLadderDef,
+  type ClimbPipeDef,
+  type InputSnapshot,
+  type LedgeSurface,
+  type MovementState,
+  type PhysicsEvents,
+  type PlayerSimState,
+  type WorldBox,
+  type WorldSlope,
 } from './types';
 import { ABYSS_DEATH_Y, getSurfaceMaterialAt } from './levelData';
 
@@ -62,10 +66,20 @@ const JUMP_BUFFER_DURATION = 0.13;
 const GRAB_BUFFER_DURATION = 0.14;
 
 const MAX_STAMINA = 100;
-const HANG_DRAIN_PER_SEC = 11.5;
+const HANG_DRAIN_PER_SEC = 14.5;
+const HANG_BRACE_DRAIN_PER_SEC = 7.5;
 const SHIMMY_EXTRA_DRAIN_PER_SEC = 9.5;
 const SPRINT_DRAIN_PER_SEC = 5.2;
-const SHIMMY_SPEED = 0.75;
+export const WALL_POP_ENABLED = false;
+const LEDGE_CATCH_DURATION = 0.15;
+const LEDGE_HOP_WINDUP = 0.15;
+const DROP_TO_HANG_DURATION = 0.44;
+export const FAST_MANTLE_DURATION = 0.7;
+export const SLOW_MANTLE_DURATION = 1.15;
+export const BALANCE_CROUCH_DURATION = 0.3;
+export const LEDGE_HOP_MAX_SIDE = 2.55;
+export const LEDGE_HOP_MAX_UP = 1.22;
+export const SHIMMY_SPEED = 0.75;
 const LEDGE_JUMP_STAMINA_COST = 13;
 const MANTLE_STAMINA_COST = 6;
 const VAULT_STAMINA_COST = 5.5;
@@ -153,6 +167,14 @@ export function createInitialPlayerState(
     isSprinting: false,
     onSlopeSteepness: 0,
     currentSurface: 'concrete',
+    sprintAccelTimer: 0,
+    skidTimer: 0,
+    turnLean: 0,
+    prevYaw: yaw,
+    jumpKind: 'run',
+    landingKind: 'none',
+    landingRecoveryTimer: 0,
+    landingRecoveryDuration: 0,
     slideTimer: 0,
     slideCooldown: 0,
     slideDirX: 0,
@@ -164,9 +186,19 @@ export function createInitialPlayerState(
     rollDirX: 0,
     rollDirZ: -1,
     rollSpeed: 0,
+    rollExitSpeed: 4.4,
+    diveClearBoxId: null,
     activeLedgeId: null,
     mantleLedgeId: null,
     ledgeU: 0,
+    ledgeCatchTimer: 0,
+    ledgeHopTargetId: null,
+    ledgeHopTargetU: 0,
+    ledgeHopTimer: 0,
+    ledgeHopDuration: 0.28,
+    ledgeHopPhase: 'windup',
+    dropHangLedgeId: null,
+    dropHangU: 0,
     airGrabArmed: false,
     grabbedViaJump: false,
     grabReleaseGrace: 0,
@@ -175,6 +207,10 @@ export function createInitialPlayerState(
     transitionStart: { x, y, z },
     transitionEnd: { x, y, z },
     preVaultSpeed: 0,
+    preCatchHorizSpeed: 0,
+    mantleVariant: 'fast',
+    balanceCrouchTimer: 0,
+    vaultHandTarget: null,
     landingDip: 0,
     landingDipVel: 0,
     cameraRoll: 0,
@@ -241,13 +277,13 @@ export function computeStealthMetrics(params: {
           : clamp(0.24 + (horizSpeed / WALK_SPEED) * 0.24, 0.24, 0.5);
   } else if (moveState === 'sliding') {
     targetNoise = 0.78;
-  } else if (moveState === 'rolling') {
+  } else if (isRollingMoveState(moveState)) {
     targetNoise = 0.68;
   } else if (moveState === 'pipeSliding' || moveState === 'ladderSliding') {
     targetNoise = 0.72;
   } else if (moveState === 'pipeClimbing' || moveState === 'ladderClimbing' || moveState === 'fenceClimbing') {
     targetNoise = horizSpeed > 0.1 ? 0.42 : 0.22;
-  } else if (moveState === 'vaulting' || moveState === 'mantling' || moveState === 'fenceSwingOver') {
+  } else if (isVaultingMoveState(moveState) || moveState === 'mantling' || moveState === 'fenceSwingOver') {
     targetNoise = 0.58;
   } else if (moveState === 'airborne') {
     targetNoise = 0.26;
@@ -268,7 +304,7 @@ export function computeStealthMetrics(params: {
       ? horizSpeed < 0.12
         ? 0.28
         : 0.4
-      : moveState === 'sliding' || moveState === 'rolling' || moveState === 'collapsed'
+      : moveState === 'sliding' || isRollingMoveState(moveState) || moveState === 'collapsed'
         ? 0.36
         : moveState === 'grounded'
           ? horizSpeed > 4.4
@@ -338,12 +374,20 @@ function stepParkourPhysicsInternal(
     ledgeJumped: false,
     landedImpact: 0,
     grabbedLedge: false,
+    braceScraped: false,
     slippedExhausted: false,
     releasedLedge: false,
     mantled: false,
+    mantleVariant: null,
     vaulted: false,
+    vaultedVariant: null,
     startedSlide: false,
     startedRoll: false,
+    startedDiveRoll: false,
+    startedSkid: false,
+    startedLedgeHop: false,
+    startedDropToHang: false,
+    landedKind: 'none',
     collapsedSplat: false,
     deadSplat: false,
     gotUp: false,
@@ -370,6 +414,24 @@ function stepParkourPhysicsInternal(
   }
   updateCameraImpulses(state, dt);
 
+  const yawDiff = normalizeAngle(state.yaw - state.prevYaw);
+  state.prevYaw = state.yaw;
+  const yawRate = dt > 0.0001 ? yawDiff / dt : 0;
+  const preHorizSpeed = Math.hypot(state.vx, state.vz);
+  const targetTurnLean =
+    state.isGrounded && preHorizSpeed > 2.2
+      ? clamp(yawRate / 2.8, -1, 1) * clamp((preHorizSpeed - 2.0) / 3.5, 0, 1)
+      : 0;
+  state.turnLean = lerp(state.turnLean, targetTurnLean, Math.min(1, 10 * dt));
+
+  if (state.landingRecoveryTimer > 0) {
+    state.landingRecoveryTimer = Math.max(0, state.landingRecoveryTimer - dt);
+    if (state.landingRecoveryTimer === 0) {
+      state.landingKind = 'none';
+      state.landingRecoveryDuration = 0;
+    }
+  }
+
   if (state.regrabCooldown > 0) {
     state.regrabCooldown = Math.max(0, state.regrabCooldown - dt);
   }
@@ -379,8 +441,19 @@ function stepParkourPhysicsInternal(
   if (state.slideCooldown > 0 && state.moveState !== 'sliding') {
     state.slideCooldown = Math.max(0, state.slideCooldown - dt);
   }
-  if (state.rollCooldown > 0 && state.moveState !== 'rolling') {
+  if (state.rollCooldown > 0 && !isRollingMoveState(state.moveState)) {
     state.rollCooldown = Math.max(0, state.rollCooldown - dt);
+  }
+  if (state.balanceCrouchTimer > 0 && state.moveState === 'grounded') {
+    state.balanceCrouchTimer = Math.max(0, state.balanceCrouchTimer - dt);
+  }
+  if (state.isGrounded) {
+    state.preCatchHorizSpeed = preHorizSpeed;
+  } else if (!isHangingMoveState(state.moveState) && state.moveState !== 'mantling') {
+    state.preCatchHorizSpeed = Math.max(
+      state.preCatchHorizSpeed * Math.max(0, 1 - 0.85 * dt),
+      preHorizSpeed,
+    );
   }
 
   if (input.jumpJustPressed) {
@@ -422,22 +495,56 @@ function stepParkourPhysicsInternal(
                 1,
               ),
             )
-          : state.moveState === 'rolling'
+          : isRollingMoveState(state.moveState)
             ? ROLL_EYE_HEIGHT
             : state.moveState === 'sliding'
               ? SLIDE_EYE_HEIGHT
               : state.moveState === 'crouching'
                 ? CROUCH_EYE_HEIGHT
-                : state.moveState === 'hanging'
+                : isHangingMoveState(state.moveState)
                   ? HANG_EYE_HEIGHT
-                  : state.moveState === 'pipeClimbing' ||
+                  : state.moveState === 'ledgeHop'
+                    ? HANG_EYE_HEIGHT + (state.ledgeHopPhase === 'air' ? 0.06 : -0.04)
+                    : state.moveState === 'dropToHang'
+                      ? lerp(
+                          CROUCH_EYE_HEIGHT,
+                          HANG_EYE_HEIGHT,
+                          clamp(
+                            state.transitionTimer /
+                              Math.max(0.01, state.transitionDuration),
+                            0,
+                            1,
+                          ),
+                        )
+                      : state.moveState === 'pipeClimbing' ||
                       state.moveState === 'pipeSliding' ||
                       state.moveState === 'ladderClimbing' ||
                       state.moveState === 'ladderSliding' ||
                       state.moveState === 'fenceClimbing' ||
                       state.moveState === 'fenceSwingOver'
                     ? CLIMB_EYE_HEIGHT
-                    : STAND_EYE_HEIGHT;
+                    : state.moveState === 'grounded' &&
+                        state.balanceCrouchTimer > 0
+                      ? lerp(
+                          STAND_EYE_HEIGHT,
+                          CROUCH_EYE_HEIGHT + 0.22,
+                          clamp(state.balanceCrouchTimer / BALANCE_CROUCH_DURATION, 0, 1),
+                        )
+                      : state.moveState === 'grounded' &&
+                          state.landingRecoveryTimer > 0 &&
+                          state.landingKind === 'hard'
+                        ? lerp(
+                            STAND_EYE_HEIGHT,
+                            CROUCH_EYE_HEIGHT + 0.14,
+                            clamp(
+                              (state.landingRecoveryTimer /
+                                Math.max(0.01, state.landingRecoveryDuration)) *
+                                1.35,
+                              0,
+                              1,
+                            ),
+                          )
+                        : STAND_EYE_HEIGHT;
   state.eyeHeight = lerp(state.eyeHeight, targetEyeHeight, Math.min(1, 15 * dt));
 
   // === 0A. FATAL DEAD SPLAT (HIGH DROP WITHOUT BREAKFALL ROLL) ===
@@ -533,13 +640,13 @@ function stepParkourPhysicsInternal(
     return events;
   }
 
-  // === 0D. ACTIVE PARKOUR BREAKFALL ROLL ===
-  if (state.moveState === 'rolling') {
+  // === 0D. ACTIVE PARKOUR BREAKFALL ROLL / FORWARD DIVE ROLL ===
+  if (isRollingMoveState(state.moveState)) {
     state.rollTimer += dt;
     state.idleTime = 0;
     state.isSprinting = false;
     const progress = clamp(state.rollTimer / Math.max(0.01, state.rollDuration), 0, 1);
-    const speedCurve = lerp(state.rollSpeed, 3.2, progress * progress);
+    const speedCurve = lerp(state.rollSpeed, state.rollExitSpeed, progress * progress);
     state.vx = state.rollDirX * speedCurve;
     state.vz = state.rollDirZ * speedCurve;
     state.vy -= GRAVITY * dt;
@@ -561,6 +668,7 @@ function stepParkourPhysicsInternal(
 
     if (progress >= 1) {
       state.rollCooldown = ROLL_COOLDOWN;
+      state.diveClearBoxId = null;
       if (!state.isGrounded) {
         state.moveState = 'airborne';
       } else if (!hasHeadroomForStanding(state, boxes) || input.crouchHeld) {
@@ -569,6 +677,7 @@ function stepParkourPhysicsInternal(
       } else {
         state.moveState = 'grounded';
         state.crouchToggled = false;
+        state.sprintBlend = Math.max(state.sprintBlend, 0.55);
       }
       state.currentSurface = getSurfaceMaterialAt(
         state.x,
@@ -584,19 +693,28 @@ function stepParkourPhysicsInternal(
   // === 1. ACTIVE MANTLE, VAULT, OR FENCE SWING-OVER TRANSITION ===
   if (
     state.moveState === 'mantling' ||
-    state.moveState === 'vaulting' ||
+    isVaultingMoveState(state.moveState) ||
     state.moveState === 'fenceSwingOver'
   ) {
     state.idleTime = 0;
     state.transitionTimer += dt;
     const rawT = Math.min(1, state.transitionTimer / state.transitionDuration);
-    const t = rawT * rawT * (3 - 2 * rawT);
+    const smoothT = rawT * rawT * (3 - 2 * rawT);
+    const t =
+      state.moveState === 'mantling' && state.mantleVariant === 'slow'
+        ? clamp(smoothT + Math.sin(rawT * Math.PI * 2) * 0.055, 0, 1)
+        : smoothT;
+    const activeIsVault = isVaultingMoveState(state.moveState);
     const arcHeight =
-      state.moveState === 'vaulting'
-        ? 0.55
-        : state.moveState === 'fenceSwingOver'
-          ? 0.42
-          : 0.16;
+      state.moveState === 'kongVault'
+        ? 0.72
+        : state.moveState === 'lazyVault'
+          ? 0.56
+          : activeIsVault
+            ? 0.54
+            : state.moveState === 'fenceSwingOver'
+              ? 0.42
+              : 0.16;
     const arcY = Math.sin(rawT * Math.PI) * arcHeight;
     state.x = lerp(state.transitionStart.x, state.transitionEnd.x, t);
     state.y = lerp(state.transitionStart.y, state.transitionEnd.y, t) + arcY;
@@ -604,14 +722,25 @@ function stepParkourPhysicsInternal(
     state.vx = 0;
     state.vy = 0;
     state.vz = 0;
-    if (state.moveState === 'vaulting') {
-      const vaultSign = state.cameraRoll < 0 ? -1 : 1;
-      state.cameraRoll = Math.sin(rawT * Math.PI) * vaultSign * 0.44;
+    if (activeIsVault) {
+      const vaultSign = state.vaultHandTarget?.side ?? (state.cameraRoll < 0 ? -1 : 1);
+      if (state.moveState === 'kongVault') {
+        state.cameraRoll = Math.sin(rawT * Math.PI) * 0.035;
+      } else if (state.moveState === 'lazyVault') {
+        state.cameraRoll = Math.sin(rawT * Math.PI) * vaultSign * 0.52;
+      } else {
+        state.cameraRoll = Math.sin(rawT * Math.PI) * vaultSign * 0.42;
+      }
       state.fallPeakY = state.y;
     } else if (state.moveState === 'fenceSwingOver') {
       state.cameraRoll = Math.sin(rawT * Math.PI) * 0.14;
       state.fallPeakY = Math.max(state.transitionEnd.y + 0.15, state.y);
     } else {
+      state.cameraPitchImpulse = lerp(
+        state.cameraPitchImpulse,
+        rawT < 0.62 ? -0.09 : 0.05,
+        Math.min(1, 10 * dt),
+      );
       state.fallPeakY = state.y;
     }
     state.nearGrabbableLedgeId = null;
@@ -620,16 +749,29 @@ function stepParkourPhysicsInternal(
     state.nearClimbableId = null;
 
     if (rawT >= 1) {
-      if (state.moveState === 'vaulting') {
+      const completedVaultKind = activeIsVault ? state.moveState : null;
+      const completedMantle = state.moveState === 'mantling';
+      if (activeIsVault) {
         const fwdX = -Math.sin(state.yaw);
         const fwdZ = -Math.cos(state.yaw);
+        const minExit =
+          state.moveState === 'kongVault'
+            ? 5.6
+            : state.moveState === 'lazyVault'
+              ? 4.6
+              : 5.4;
+        const speedScale = state.moveState === 'lazyVault' ? 0.96 : 1.06;
         const exitSpeed = Math.max(
-          5.0,
-          Math.max(state.preVaultSpeed * 1.06, state.sprintBlend * 6.5),
+          minExit,
+          Math.max(state.preVaultSpeed * speedScale, state.sprintBlend * 6.5),
         );
-        state.sprintBlend = Math.max(state.sprintBlend, 0.72);
+        state.sprintBlend = Math.max(
+          state.sprintBlend,
+          state.moveState === 'lazyVault' ? 0.52 : 0.78,
+        );
         state.vx = fwdX * exitSpeed;
         state.vz = fwdZ * exitSpeed;
+        state.vaultHandTarget = null;
       } else if (state.moveState === 'fenceSwingOver') {
         const fwdX = -Math.sin(state.yaw);
         const fwdZ = -Math.cos(state.yaw);
@@ -640,13 +782,194 @@ function stepParkourPhysicsInternal(
       }
       const wasSwing = state.moveState === 'fenceSwingOver';
       state.mantleLedgeId = null;
+      if (completedMantle) {
+        const gBelow = getGroundHeightBelow(state.x, state.y + 0.15, state.z, boxes, slopes);
+        if (Number.isFinite(gBelow)) {
+          state.y = gBelow;
+        }
+        state.isGrounded = true;
+        state.moveState = hasHeadroomForStanding(state, boxes)
+          ? 'grounded'
+          : 'crouching';
+        state.balanceCrouchTimer = BALANCE_CROUCH_DURATION;
+        state.peakFallSpeed = 0;
+        state.fallPeakY = state.y;
+        state.cameraPitchImpulse += 0.055;
+        resolveWorldCollisions(
+          state,
+          boxes,
+          slopes,
+          state.moveState === 'crouching' ? CROUCH_HEIGHT : PLAYER_HEIGHT,
+          events,
+          false,
+          climbs,
+        );
+        if (Number.isFinite(gBelow) && Math.abs(state.y - gBelow) <= 0.08) {
+          state.y = gBelow;
+          state.vy = 0;
+          state.isGrounded = true;
+        }
+      } else {
+        state.moveState = 'airborne';
+        state.isGrounded = false;
+        state.peakFallSpeed = 0;
+        if (!wasSwing) {
+          state.fallPeakY = state.y;
+        }
+        resolveWorldCollisions(state, boxes, slopes, PLAYER_HEIGHT, events, false, climbs);
+      }
+      if (completedVaultKind === 'kongVault' && state.rollBufferTimer > 0) {
+        const gBelow = getGroundHeightBelow(state.x, state.y + 0.15, state.z, boxes, slopes);
+        if (state.isGrounded || (Number.isFinite(gBelow) && state.y - gBelow <= 0.12)) {
+          if (Number.isFinite(gBelow) && state.y < gBelow) state.y = gBelow;
+          startDiveRoll(state, events, null);
+        }
+      }
+    }
+    return events;
+  }
+
+  // === 1A-2. ACTIVE LEDGE HOP (0.15s WIND-UP + REACHING LEAP TO TARGET LEDGE) ===
+  if (state.moveState === 'ledgeHop') {
+    const target = ledges.find((l) => l.id === state.ledgeHopTargetId) ?? null;
+    if (!target || input.crouchJustPressed) {
+      state.ledgeHopTargetId = null;
       state.moveState = 'airborne';
       state.isGrounded = false;
-      state.peakFallSpeed = 0;
-      if (!wasSwing) {
-        state.fallPeakY = state.y;
+      state.regrabCooldown = 0.18;
+      state.fallPeakY = state.y;
+      return events;
+    }
+
+    state.idleTime = 0;
+    state.isGrounded = false;
+    state.isSprinting = false;
+    state.vx = 0;
+    state.vy = 0;
+    state.vz = 0;
+    state.peakFallSpeed = 0;
+    state.fallPeakY = state.y;
+    state.nearGrabbableLedgeId = null;
+    state.nearVaultableBoxId = null;
+    state.staminaRegenDelay = 0.25;
+
+    if (state.ledgeHopPhase === 'windup') {
+      state.ledgeHopTimer += dt;
+      const p = clamp(state.ledgeHopTimer / LEDGE_HOP_WINDUP, 0, 1);
+      const swingOut = Math.sin(p * Math.PI) * 0.24;
+      const dropDip = Math.sin(p * Math.PI) * 0.14;
+      state.x = state.transitionStart.x + state.climbFacingNx * swingOut;
+      state.z = state.transitionStart.z + state.climbFacingNz * swingOut;
+      state.y = state.transitionStart.y - dropDip;
+      state.cameraPitchImpulse = lerp(state.cameraPitchImpulse, 0.08, Math.min(1, 14 * dt));
+      if (state.ledgeHopTimer >= LEDGE_HOP_WINDUP) {
+        state.ledgeHopPhase = 'air';
+        state.transitionTimer = 0;
+        state.transitionStart = { x: state.x, y: state.y, z: state.z };
+        const destX =
+          target.cx + target.tx * state.ledgeHopTargetU + target.nx * HANG_WALL_OFFSET;
+        const destZ =
+          target.cz + target.tz * state.ledgeHopTargetU + target.nz * HANG_WALL_OFFSET;
+        const destY = target.topY - HANG_FEET_BELOW_TOP;
+        state.transitionEnd = { x: destX, y: destY, z: destZ };
+        const dist = Math.hypot(destX - state.x, destY - state.y, destZ - state.z);
+        state.ledgeHopDuration = clamp(0.24 + dist * 0.065, 0.24, 0.42);
+        state.cameraPitchImpulse = -0.32;
+        state.shakeTrauma = Math.min(1, state.shakeTrauma + 0.16);
       }
-      resolveWorldCollisions(state, boxes, slopes, PLAYER_HEIGHT, events, false, climbs);
+    } else {
+      state.transitionTimer += dt;
+      const rawT = clamp(
+        state.transitionTimer / Math.max(0.01, state.ledgeHopDuration),
+        0,
+        1,
+      );
+      const smoothT = rawT * rawT * (3 - 2 * rawT);
+      const dy = Math.max(0, state.transitionEnd.y - state.transitionStart.y);
+      const arcY = Math.sin(rawT * Math.PI) * (0.28 + dy * 0.22);
+      const bowOut = Math.sin(rawT * Math.PI) * 0.14;
+      state.x =
+        lerp(state.transitionStart.x, state.transitionEnd.x, smoothT) +
+        target.nx * bowOut;
+      state.z =
+        lerp(state.transitionStart.z, state.transitionEnd.z, smoothT) +
+        target.nz * bowOut;
+      state.y = lerp(state.transitionStart.y, state.transitionEnd.y, smoothT) + arcY;
+      const rightX = Math.cos(state.yaw);
+      const rightZ = -Math.sin(state.yaw);
+      const hopDotRight =
+        (state.transitionEnd.x - state.transitionStart.x) * rightX +
+        (state.transitionEnd.z - state.transitionStart.z) * rightZ;
+      const hopSign = Math.abs(hopDotRight) > 0.12 ? Math.sign(hopDotRight) : 0;
+      state.cameraRoll = lerp(state.cameraRoll, hopSign * -0.11, Math.min(1, 10 * dt));
+
+      if (rawT >= 1) {
+        state.ledgeHopTargetId = null;
+        state.ledgeU = state.ledgeHopTargetU;
+        attachToLedge(state, target);
+        state.grabbedViaJump = true;
+        state.grabReleaseGrace = 0;
+        events.grabbedLedge = true;
+      }
+    }
+    return events;
+  }
+
+  // === 1A-3. ACTIVE DROP TO HANG (HANDS FIRST ON LIP -> LOWER HIPS OVER EDGE) ===
+  if (state.moveState === 'dropToHang') {
+    const ledge = ledges.find((l) => l.id === state.dropHangLedgeId) ?? null;
+    if (!ledge) {
+      state.dropHangLedgeId = null;
+      state.moveState = 'airborne';
+      state.isGrounded = false;
+      state.fallPeakY = state.y;
+      return events;
+    }
+
+    state.idleTime = 0;
+    state.isGrounded = false;
+    state.isSprinting = false;
+    state.vx = 0;
+    state.vy = 0;
+    state.vz = 0;
+    state.peakFallSpeed = 0;
+    state.fallPeakY = state.y;
+    state.nearGrabbableLedgeId = null;
+    state.nearVaultableBoxId = null;
+
+    state.transitionTimer += dt;
+    const rawT = clamp(
+      state.transitionTimer / Math.max(0.01, state.transitionDuration),
+      0,
+      1,
+    );
+    const smoothT = rawT * rawT * (3 - 2 * rawT);
+    const vertT = Math.pow(rawT, 1.45);
+    state.x = lerp(state.transitionStart.x, state.transitionEnd.x, smoothT);
+    state.z = lerp(state.transitionStart.z, state.transitionEnd.z, smoothT);
+    state.y = lerp(state.transitionStart.y, state.transitionEnd.y, vertT);
+
+    const wallFaceYaw = Math.atan2(ledge.nx, ledge.nz);
+    const yawDelta = normalizeAngle(wallFaceYaw - state.yaw);
+    state.yaw += yawDelta * Math.min(1, 5.8 * dt);
+    state.cameraPitchImpulse = lerp(
+      state.cameraPitchImpulse,
+      rawT < 0.42 ? 0.16 : -0.22,
+      Math.min(1, 10 * dt),
+    );
+    state.cameraRoll = lerp(
+      state.cameraRoll,
+      Math.sin(rawT * Math.PI) * 0.045,
+      Math.min(1, 10 * dt),
+    );
+
+    if (rawT >= 1) {
+      state.dropHangLedgeId = null;
+      state.ledgeU = state.dropHangU;
+      attachToLedge(state, ledge);
+      state.grabbedViaJump = true;
+      state.grabReleaseGrace = 0;
+      events.grabbedLedge = true;
     }
     return events;
   }
@@ -1128,8 +1451,8 @@ function stepParkourPhysicsInternal(
     return events;
   }
 
-  // === 2. ACTIVE LEDGE HANGING STATE ===
-  if (state.moveState === 'hanging') {
+  // === 2. ACTIVE LEDGE CATCH / BRACE HANG / FREE HANGING STATE ===
+  if (isHangingMoveState(state.moveState)) {
     const ledge = ledges.find((l) => l.id === state.activeLedgeId) ?? null;
     if (!ledge) {
       state.moveState = 'airborne';
@@ -1153,6 +1476,11 @@ function stepParkourPhysicsInternal(
         state.jumpBufferTimer = 0;
         state.grabReleaseGrace = 0;
         state.airGrabArmed = false;
+        const hopMatch = findLedgeHopTarget(state, ledge, ledges, input);
+        if (hopMatch) {
+          startLedgeHop(state, ledge, hopMatch.ledge, hopMatch.targetU, events);
+          return events;
+        }
         performDirectionalLedgeJump(state, ledge, input);
         events.ledgeJumped = true;
         return events;
@@ -1184,6 +1512,20 @@ function stepParkourPhysicsInternal(
     const shimmyAxis =
       keyShimmy !== 0 ? keyShimmy : Math.abs(analogX) > 0.2 ? analogX : 0;
 
+    if (state.moveState === 'ledgeCatch') {
+      state.ledgeCatchTimer = Math.max(0, state.ledgeCatchTimer - dt);
+      if (state.ledgeCatchTimer <= 0) {
+        const hasWall = hasWallBehindFeet(ledge, state.ledgeU, boxes);
+        state.moveState = hasWall ? 'braceHang' : 'hanging';
+        if (hasWall) {
+          events.braceScraped = true;
+        }
+      }
+    } else {
+      const hasWall = hasWallBehindFeet(ledge, state.ledgeU, boxes);
+      state.moveState = hasWall ? 'braceHang' : 'hanging';
+    }
+
     if (shimmyAxis !== 0) {
       state.idleTime = 0;
       const prevU = state.ledgeU;
@@ -1201,13 +1543,20 @@ function stepParkourPhysicsInternal(
       events.shimmyDist = moved;
       state.cameraRoll = lerp(
         state.cameraRoll,
-        clamp(shimmyAxis, -1, 1) * -0.048,
+        clamp(shimmyAxis, -1, 1) * -0.055,
         Math.min(1, 12 * dt),
       );
     } else {
       state.idleTime += dt;
       state.shimmyDir = 0;
-      state.cameraRoll = lerp(state.cameraRoll, 0, Math.min(1, 10 * dt));
+      const catchSway =
+        state.moveState === 'ledgeCatch'
+          ? Math.sin((1 - state.ledgeCatchTimer / LEDGE_CATCH_DURATION) * Math.PI) *
+            0.065
+          : state.moveState === 'hanging'
+            ? Math.sin(state.idleTime * 1.9) * 0.018
+            : 0;
+      state.cameraRoll = lerp(state.cameraRoll, catchSway, Math.min(1, 10 * dt));
     }
 
     state.x = ledge.cx + ledge.tx * state.ledgeU + ledge.nx * HANG_WALL_OFFSET;
@@ -1222,8 +1571,12 @@ function stepParkourPhysicsInternal(
     state.fallPeakY = state.y;
     state.currentSurface = 'ledgeRail';
 
+    const baseDrain =
+      state.moveState === 'braceHang'
+        ? HANG_BRACE_DRAIN_PER_SEC
+        : HANG_DRAIN_PER_SEC;
     const drainRate =
-      HANG_DRAIN_PER_SEC + (shimmyAxis !== 0 ? SHIMMY_EXTRA_DRAIN_PER_SEC : 0);
+      baseDrain + (shimmyAxis !== 0 ? SHIMMY_EXTRA_DRAIN_PER_SEC : 0);
     state.stamina = Math.max(0, state.stamina - drainRate * dt);
     state.staminaRegenDelay = 0.35;
 
@@ -1236,6 +1589,11 @@ function stepParkourPhysicsInternal(
     if (!state.grabbedViaJump && state.jumpBufferTimer > 0) {
       state.jumpBufferTimer = 0;
       state.airGrabArmed = false;
+      const hopMatch = findLedgeHopTarget(state, ledge, ledges, input);
+      if (hopMatch) {
+        startLedgeHop(state, ledge, hopMatch.ledge, hopMatch.targetU, events);
+        return events;
+      }
       performDirectionalLedgeJump(state, ledge, input);
       events.ledgeJumped = true;
       return events;
@@ -1245,7 +1603,7 @@ function stepParkourPhysicsInternal(
       ledge.canMantle &&
       (input.forward || analogY > 0.55 || input.vaultJustPressed)
     ) {
-      startMantle(state, ledge);
+      startMantle(state, ledge, events);
       events.mantled = true;
       return events;
     }
@@ -1335,6 +1693,11 @@ function stepParkourPhysicsInternal(
       state.motionBlurImpulse = Math.min(1, state.motionBlurImpulse + 0.48);
       events.startedSlide = true;
     } else if (wasGrounded) {
+      const dropTarget = findDropToHangLedge(state, ledges, boxes, slopes);
+      if (dropTarget) {
+        startDropToHang(state, dropTarget.ledge, dropTarget.u, events);
+        return events;
+      }
       if (state.crouchToggled || state.moveState === 'crouching') {
         if (hasHeadroomForStanding(state, boxes)) {
           state.crouchToggled = false;
@@ -1427,10 +1790,42 @@ function stepParkourPhysicsInternal(
         (!stoodUpThisStep && Boolean(input.crouchHeld)) ||
         !hasHeadroomForStanding(state, boxes));
 
+    if (
+      !wasGrounded ||
+      isCrouching ||
+      moveLen > 0.05 ||
+      input.jumpJustPressed ||
+      input.crouchJustPressed
+    ) {
+      state.skidTimer = 0;
+    } else if (
+      wasGrounded &&
+      state.skidTimer <= 0 &&
+      horizSpeed >= 4.7 &&
+      state.sprintBlend >= 0.45
+    ) {
+      state.skidTimer = 0.36;
+      events.startedSkid = true;
+      state.cameraPitchImpulse -= 0.035;
+      state.shakeTrauma = Math.min(1, state.shakeTrauma + 0.12);
+    }
+
+    if (state.skidTimer > 0) {
+      state.skidTimer = Math.max(0, state.skidTimer - dt);
+    }
+
+    if (wasGrounded && !isCrouching && wantsSprint) {
+      state.sprintAccelTimer = Math.min(0.65, state.sprintAccelTimer + dt);
+    } else if (!wantsSprint || isCrouching) {
+      state.sprintAccelTimer = Math.max(0, state.sprintAccelTimer - dt * 2.5);
+    }
+
     const sprintTarget = wantsSprint && !isCrouching ? 1 : 0;
-    const sprintRate = sprintTarget > state.sprintBlend ? 2.6 : 4.5;
+    const sprintRate =
+      sprintTarget > state.sprintBlend ? 2.6 : state.skidTimer > 0 ? 7.5 : 4.5;
     state.sprintBlend = lerp(state.sprintBlend, sprintTarget, Math.min(1, sprintRate * dt));
-    state.isSprinting = !isCrouching && state.sprintBlend > 0.45 && moveLen > 0.05;
+    state.isSprinting =
+      !isCrouching && state.skidTimer <= 0 && state.sprintBlend > 0.45 && moveLen > 0.05;
 
     if (wasGrounded && state.isSprinting) {
       state.stamina = Math.max(0, state.stamina - SPRINT_DRAIN_PER_SEC * dt);
@@ -1445,9 +1840,31 @@ function stepParkourPhysicsInternal(
       ? CROUCH_SPEED
       : lerp(WALK_SPEED, SPRINT_SPEED, state.sprintBlend);
 
-    const maxSpeed =
+    let maxSpeed =
       targetMaxSpeed * (moveLen > 0.0001 ? Math.max(0.32, inputMag) : 1);
-    const accel = wasGrounded ? GROUND_ACCEL : AIR_ACCEL;
+    if (wasGrounded && state.balanceCrouchTimer > 0) {
+      maxSpeed *= 0.52;
+    }
+    if (wasGrounded && state.landingRecoveryTimer > 0 && state.landingKind === 'hard') {
+      const recFade =
+        1 -
+        clamp(
+          state.landingRecoveryTimer / Math.max(0.01, state.landingRecoveryDuration),
+          0,
+          1,
+        );
+      maxSpeed *= lerp(0.55, 1.0, recFade);
+    }
+
+    const accelBoost =
+      wasGrounded &&
+      !isCrouching &&
+      wantsSprint &&
+      state.sprintAccelTimer > 0 &&
+      state.sprintAccelTimer < 0.65
+        ? 1.1
+        : 1.0;
+    const accel = (wasGrounded ? GROUND_ACCEL : AIR_ACCEL) * accelBoost;
 
     if (moveLen > 0.0001) {
       const targetVx = moveX * maxSpeed;
@@ -1457,7 +1874,7 @@ function stepParkourPhysicsInternal(
     } else if (wasGrounded) {
       const speed = Math.hypot(state.vx, state.vz);
       if (speed > 0.0001) {
-        const drop = GROUND_FRICTION * dt;
+        const drop = (state.skidTimer > 0 ? 16.5 : GROUND_FRICTION) * dt;
         const nextSpeed = Math.max(0, speed - drop);
         const ratio = nextSpeed / speed;
         state.vx *= ratio;
@@ -1469,14 +1886,30 @@ function stepParkourPhysicsInternal(
       rawSide !== 0 ? rawSide : clamp(input.analogX ?? 0, -1, 1);
     state.cameraRoll = lerp(
       state.cameraRoll,
-      strafeInput * (state.isSprinting ? -0.026 : -0.015),
+      strafeInput * (state.isSprinting ? -0.026 : -0.015) + state.turnLean * 0.045,
       Math.min(1, (wasGrounded ? 10 : 5.5) * dt),
     );
   }
 
-  // Unified Jump-Button Vault check
+  // Unified Jump-Button Vault check & Sprint Dive-Roll over low obstacle or open sprint
   const vaultCandidate = findVaultableBox(state, boxes);
   state.nearVaultableBoxId = vaultCandidate ? vaultCandidate.id : null;
+  const lowVaultObstacle =
+    vaultCandidate && vaultCandidate.y + vaultCandidate.h * 0.5 - state.y <= 1.14
+      ? vaultCandidate
+      : null;
+
+  if (
+    input.rollJustPressed &&
+    state.rollCooldown <= 0 &&
+    !state.crouchToggled &&
+    (lowVaultObstacle ||
+      ((wasGrounded || state.coyoteTimer > 0) && horizSpeed >= 4.9))
+  ) {
+    startDiveRoll(state, events, lowVaultObstacle);
+    return events;
+  }
+
   if (
     vaultCandidate &&
     !state.crouchToggled &&
@@ -1484,8 +1917,8 @@ function stepParkourPhysicsInternal(
   ) {
     state.jumpBufferTimer = 0;
     state.coyoteTimer = 0;
-    startVault(state, vaultCandidate);
-    events.vaulted = true;
+    state.skidTimer = 0;
+    startVault(state, vaultCandidate, events);
     return events;
   }
 
@@ -1496,6 +1929,11 @@ function stepParkourPhysicsInternal(
       state.jumpBufferTimer = 0;
       state.coyoteTimer = 0;
       state.crouchToggled = false;
+      state.skidTimer = 0;
+      state.balanceCrouchTimer = 0;
+      state.landingRecoveryTimer = 0;
+      state.landingKind = 'none';
+      state.jumpKind = horizSpeed >= 3.6 || state.isSprinting ? 'run' : 'short';
       state.vy = JUMP_SPEED;
       state.moveState = 'airborne';
       state.isGrounded = false;
@@ -1511,6 +1949,7 @@ function stepParkourPhysicsInternal(
 
   if (!input.jumpHeld && state.vy > 2.5) {
     state.vy *= Math.pow(0.45, dt * 15);
+    state.jumpKind = 'short';
   }
 
   state.vy -= GRAVITY * dt;
@@ -1543,10 +1982,10 @@ function stepParkourPhysicsInternal(
     climbs,
   );
 
-  // If landing entered rolling / collapsed / dead_splat, return immediately
-  const postCollisionState: string = state.moveState;
+  // If landing entered rolling / diveRoll / collapsed / dead_splat, return immediately
+  const postCollisionState = state.moveState as MovementState;
   if (
-    postCollisionState === 'rolling' ||
+    isRollingMoveState(postCollisionState) ||
     postCollisionState === 'collapsed' ||
     postCollisionState === 'dead_splat'
   ) {
@@ -1829,6 +2268,31 @@ export function findVaultableBox(
   return best;
 }
 
+export function hasWallBehindFeet(
+  ledge: LedgeSurface,
+  ledgeU: number,
+  boxes: WorldBox[],
+): boolean {
+  const footMinY = ledge.topY - 1.56;
+  const footMaxY = ledge.topY - 1.15;
+  const checkX = ledge.cx + ledge.tx * ledgeU - ledge.nx * 0.14;
+  const checkZ = ledge.cz + ledge.tz * ledgeU - ledge.nz * 0.14;
+  for (const box of boxes) {
+    if (box.kind === 'vaultable') continue;
+    const minY = box.y - box.h * 0.5;
+    const maxY = box.y + box.h * 0.5;
+    if (minY > footMinY + 0.08 || maxY < footMaxY) continue;
+    const minX = box.x - box.w * 0.5 - 0.18;
+    const maxX = box.x + box.w * 0.5 + 0.18;
+    const minZ = box.z - box.d * 0.5 - 0.18;
+    const maxZ = box.z + box.d * 0.5 + 0.18;
+    if (checkX >= minX && checkX <= maxX && checkZ >= minZ && checkZ <= maxZ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function attachToLedge(state: PlayerSimState, ledge: LedgeSurface): void {
   const relX = state.x - ledge.cx;
   const relZ = state.z - ledge.cz;
@@ -1838,13 +2302,15 @@ function attachToLedge(state: PlayerSimState, ledge: LedgeSurface): void {
     ledge.halfWidth,
   );
 
-  state.moveState = 'hanging';
+  state.moveState = 'ledgeCatch';
+  state.ledgeCatchTimer = LEDGE_CATCH_DURATION;
   state.isGrounded = false;
   state.crouchToggled = false;
   state.exhaustedDrop = false;
   state.idleTime = 0;
   state.activeLedgeId = ledge.id;
   state.mantleLedgeId = null;
+  state.vaultHandTarget = null;
   state.ledgeU = u;
   state.x = ledge.cx + ledge.tx * u + ledge.nx * HANG_WALL_OFFSET;
   state.z = ledge.cz + ledge.tz * u + ledge.nz * HANG_WALL_OFFSET;
@@ -1858,6 +2324,7 @@ function attachToLedge(state: PlayerSimState, ledge: LedgeSurface): void {
   state.landingDipVel -= 2.3;
   // Negative cameraPitchImpulse tilts camera UP (~25 deg) as Elias catches the ledge below eye level
   state.cameraPitchImpulse = -0.44;
+  state.cameraRoll = 0.055;
   state.shakeTrauma = Math.min(1, state.shakeTrauma + 0.34);
 }
 
@@ -1892,6 +2359,7 @@ function startRoll(state: PlayerSimState, events: PhysicsEvents): void {
   state.isGrounded = true;
   state.isSprinting = false;
   state.crouchToggled = false;
+  state.diveClearBoxId = null;
   state.rollBufferTimer = 0;
   state.rollTimer = 0;
   state.rollDuration = ROLL_DURATION;
@@ -1904,6 +2372,7 @@ function startRoll(state: PlayerSimState, events: PhysicsEvents): void {
     state.rollDirZ = fwdZ;
   }
   state.rollSpeed = clamp(Math.max(horizSpeed, 5.8), 5.6, 8.6);
+  state.rollExitSpeed = clamp(Math.max(4.4, horizSpeed * 0.7), 4.4, 6.2);
   state.vx = state.rollDirX * state.rollSpeed;
   state.vz = state.rollDirZ * state.rollSpeed;
   state.peakFallSpeed = 0;
@@ -1913,6 +2382,49 @@ function startRoll(state: PlayerSimState, events: PhysicsEvents): void {
   state.shakeTrauma = Math.min(1, state.shakeTrauma + 0.24);
   state.motionBlurImpulse = Math.min(1, state.motionBlurImpulse + 0.65);
   events.startedRoll = true;
+}
+
+function startDiveRoll(
+  state: PlayerSimState,
+  events: PhysicsEvents,
+  obstacleBox: WorldBox | null,
+): void {
+  const horizSpeed = Math.hypot(state.vx, state.vz);
+  const fwdX = -Math.sin(state.yaw);
+  const fwdZ = -Math.cos(state.yaw);
+
+  state.moveState = 'diveRoll';
+  state.isGrounded = false;
+  state.isSprinting = false;
+  state.crouchToggled = false;
+  state.skidTimer = 0;
+  state.coyoteTimer = 0;
+  state.jumpBufferTimer = 0;
+  state.rollBufferTimer = 0;
+  state.rollTimer = 0;
+  state.rollDuration = ROLL_DURATION;
+  state.rollCooldown = ROLL_COOLDOWN;
+  state.diveClearBoxId = obstacleBox ? obstacleBox.id : null;
+  if (horizSpeed > 1.2) {
+    state.rollDirX = state.vx / horizSpeed;
+    state.rollDirZ = state.vz / horizSpeed;
+  } else {
+    state.rollDirX = fwdX;
+    state.rollDirZ = fwdZ;
+  }
+  state.rollSpeed = clamp(Math.max(horizSpeed * 1.08, 6.4), 6.2, 8.8);
+  state.rollExitSpeed = clamp(Math.max(4.4, horizSpeed * 0.7), 4.4, 6.2);
+  state.vx = state.rollDirX * state.rollSpeed;
+  state.vz = state.rollDirZ * state.rollSpeed;
+  state.vy = obstacleBox ? 4.2 : 2.1;
+  state.peakFallSpeed = 0;
+  state.fallPeakY = state.y;
+  state.landingDipVel = -2.0;
+  state.cameraPitchImpulse += 0.095;
+  state.shakeTrauma = Math.min(1, state.shakeTrauma + 0.26);
+  state.motionBlurImpulse = Math.min(1, state.motionBlurImpulse + 0.7);
+  events.startedRoll = true;
+  events.startedDiveRoll = true;
 }
 
 function enterCollapsedSplat(state: PlayerSimState, events: PhysicsEvents): void {
@@ -2020,14 +2532,189 @@ function performDirectionalLedgeJump(
   state.motionBlurImpulse = Math.min(1, state.motionBlurImpulse + 0.55);
 }
 
-function startMantle(state: PlayerSimState, ledge: LedgeSurface): void {
+export function findLedgeHopTarget(
+  state: PlayerSimState,
+  currentLedge: LedgeSurface,
+  ledges: LedgeSurface[],
+  input: InputSnapshot,
+): { ledge: LedgeSurface; targetU: number } | null {
+  const keyFwd = (input.forward ? 1 : 0) - (input.backward ? 1 : 0);
+  const keySide = (input.right ? 1 : 0) - (input.left ? 1 : 0);
+  const fwdInput = keyFwd !== 0 ? keyFwd : (input.analogY ?? 0);
+  const sideInput = keySide !== 0 ? keySide : (input.analogX ?? 0);
+
+  // Backward input explicitly kicks off the wall away from the ledge
+  if (fwdInput < -0.25 && Math.abs(sideInput) < 0.25) return null;
+  if (Math.abs(sideInput) < 0.2 && fwdInput < 0.2) return null;
+
+  const curLipX = currentLedge.cx + currentLedge.tx * state.ledgeU;
+  const curLipZ = currentLedge.cz + currentLedge.tz * state.ledgeU;
+  const rightX = Math.cos(state.yaw);
+  const rightZ = -Math.sin(state.yaw);
+  const hasSideIntent = Math.abs(sideInput) >= 0.2;
+  const sideWishX = rightX * Math.sign(sideInput);
+  const sideWishZ = rightZ * Math.sign(sideInput);
+
+  let best: { ledge: LedgeSurface; targetU: number } | null = null;
+  let bestScore = Infinity;
+
+  for (const cand of ledges) {
+    if (cand.id === currentLedge.id) continue;
+    const dy = cand.topY - currentLedge.topY;
+    if (dy < -0.75 || dy > LEDGE_HOP_MAX_UP) continue;
+
+    // Must generally face a compatible direction (avoid hopping blindly behind back)
+    const nDot = cand.nx * currentLedge.nx + cand.nz * currentLedge.nz;
+    if (nDot < -0.35) continue;
+
+    const relX = curLipX - cand.cx;
+    const relZ = curLipZ - cand.cz;
+    const rawU = relX * cand.tx + relZ * cand.tz;
+    const clampedU = clamp(rawU, -cand.halfWidth, cand.halfWidth);
+    const ptX = cand.cx + cand.tx * clampedU;
+    const ptZ = cand.cz + cand.tz * clampedU;
+    const dx = ptX - curLipX;
+    const dz = ptZ - curLipZ;
+    const horizDist = Math.hypot(dx, dz);
+
+    if (horizDist > LEDGE_HOP_MAX_SIDE) continue;
+
+    if (hasSideIntent) {
+      if (horizDist < 0.35) continue;
+      const sideDot = (dx * sideWishX + dz * sideWishZ) / horizDist;
+      if (sideDot < 0.35) continue;
+    } else {
+      // Upward hop (W + Jump) requires a higher reachable ledge nearly above/ahead
+      if (dy < 0.25 || horizDist > 0.95) continue;
+    }
+
+    const score = horizDist + Math.abs(dy) * 0.65;
+    if (score < bestScore) {
+      bestScore = score;
+      best = { ledge: cand, targetU: clampedU };
+    }
+  }
+
+  return best;
+}
+
+function startLedgeHop(
+  state: PlayerSimState,
+  currentLedge: LedgeSurface,
+  targetLedge: LedgeSurface,
+  targetU: number,
+  events: PhysicsEvents,
+): void {
+  state.moveState = 'ledgeHop';
+  state.isGrounded = false;
+  state.isSprinting = false;
+  state.activeLedgeId = null;
+  state.ledgeHopTargetId = targetLedge.id;
+  state.ledgeHopTargetU = targetU;
+  state.ledgeHopTimer = 0;
+  state.ledgeHopPhase = 'windup';
+  state.ledgeHopDuration = 0.28;
+  state.transitionTimer = 0;
+  state.transitionStart = { x: state.x, y: state.y, z: state.z };
+  state.transitionEnd = { x: state.x, y: state.y, z: state.z };
+  state.climbFacingNx = currentLedge.nx;
+  state.climbFacingNz = currentLedge.nz;
+  state.regrabCooldown = 0;
+  state.stamina = Math.max(0, state.stamina - LEDGE_JUMP_STAMINA_COST * 0.8);
+  state.staminaRegenDelay = 0.3;
+  state.cameraPitchImpulse += 0.08;
+  state.shakeTrauma = Math.min(1, state.shakeTrauma + 0.12);
+  events.startedLedgeHop = true;
+}
+
+export function findDropToHangLedge(
+  state: PlayerSimState,
+  ledges: LedgeSurface[],
+  boxes: WorldBox[],
+  slopes: WorldSlope[],
+): { ledge: LedgeSurface; u: number } | null {
+  let best: { ledge: LedgeSurface; u: number } | null = null;
+  let bestDist = Infinity;
+
+  for (const ledge of ledges) {
+    if (Math.abs(state.y - ledge.topY) > 0.18) continue;
+    const relX = state.x - ledge.cx;
+    const relZ = state.z - ledge.cz;
+    const u = relX * ledge.tx + relZ * ledge.tz;
+    if (Math.abs(u) > ledge.halfWidth - 0.08) continue;
+
+    const inward = -(relX * ledge.nx + relZ * ledge.nz);
+    if (inward < -0.15 || inward > 0.95) continue;
+
+    const outX = ledge.cx + ledge.tx * u + ledge.nx * (HANG_WALL_OFFSET + 0.1);
+    const outZ = ledge.cz + ledge.tz * u + ledge.nz * (HANG_WALL_OFFSET + 0.1);
+    const groundOut = getGroundHeightBelow(
+      outX,
+      ledge.topY - 0.15,
+      outZ,
+      boxes,
+      slopes,
+    );
+    if (ledge.topY - groundOut < 1.25) continue;
+
+    const dist = Math.abs(inward);
+    if (dist < bestDist) {
+      bestDist = dist;
+      best = { ledge, u: clamp(u, -ledge.halfWidth, ledge.halfWidth) };
+    }
+  }
+
+  return best;
+}
+
+function startDropToHang(
+  state: PlayerSimState,
+  ledge: LedgeSurface,
+  u: number,
+  events: PhysicsEvents,
+): void {
+  state.moveState = 'dropToHang';
+  state.isGrounded = false;
+  state.isSprinting = false;
+  state.crouchToggled = false;
+  state.preCatchHorizSpeed = 0;
+  state.dropHangLedgeId = ledge.id;
+  state.dropHangU = u;
+  state.ledgeU = u;
+  state.transitionTimer = 0;
+  state.transitionDuration = DROP_TO_HANG_DURATION;
+  state.transitionStart = { x: state.x, y: state.y, z: state.z };
+  state.transitionEnd = {
+    x: ledge.cx + ledge.tx * u + ledge.nx * HANG_WALL_OFFSET,
+    y: ledge.topY - HANG_FEET_BELOW_TOP,
+    z: ledge.cz + ledge.tz * u + ledge.nz * HANG_WALL_OFFSET,
+  };
+  state.vx = 0;
+  state.vy = 0;
+  state.vz = 0;
+  state.peakFallSpeed = 0;
+  state.fallPeakY = state.y;
+  state.cameraPitchImpulse += 0.16;
+  state.shakeTrauma = Math.min(1, state.shakeTrauma + 0.12);
+  events.startedDropToHang = true;
+}
+
+function startMantle(
+  state: PlayerSimState,
+  ledge: LedgeSurface,
+  events?: PhysicsEvents,
+): void {
+  const isFast =
+    state.moveState === 'ledgeCatch' && state.preCatchHorizSpeed >= 3.2;
+  const variant: 'fast' | 'slow' = isFast ? 'fast' : 'slow';
   state.moveState = 'mantling';
+  state.mantleVariant = variant;
   state.isGrounded = false;
   state.crouchToggled = false;
   state.mantleLedgeId = ledge.id;
   state.activeLedgeId = null;
   state.transitionTimer = 0;
-  state.transitionDuration = 0.68;
+  state.transitionDuration = isFast ? FAST_MANTLE_DURATION : SLOW_MANTLE_DURATION;
   state.transitionStart = { x: state.x, y: state.y, z: state.z };
   state.transitionEnd = {
     x: ledge.cx + ledge.tx * state.ledgeU - ledge.nx * ledge.mantleDepth,
@@ -2036,11 +2723,18 @@ function startMantle(state: PlayerSimState, ledge: LedgeSurface): void {
   };
   state.stamina = Math.max(0, state.stamina - MANTLE_STAMINA_COST);
   state.staminaRegenDelay = 0.25;
-  state.cameraPitchImpulse += 0.075;
+  state.cameraPitchImpulse += isFast ? 0.075 : 0.055;
   state.shakeTrauma = Math.min(1, state.shakeTrauma + 0.18);
+  if (events) {
+    events.mantleVariant = variant;
+  }
 }
 
-function startVault(state: PlayerSimState, box: WorldBox): void {
+function startVault(
+  state: PlayerSimState,
+  box: WorldBox,
+  events: PhysicsEvents,
+): void {
   const lookX = -Math.sin(state.yaw);
   const lookZ = -Math.cos(state.yaw);
 
@@ -2064,24 +2758,59 @@ function startVault(state: PlayerSimState, box: WorldBox): void {
     endX = clamp(state.x + lookX * 0.55, minX, maxX);
   }
 
-  state.preVaultSpeed = Math.hypot(state.vx, state.vz);
-  state.moveState = 'vaulting';
+  const heightAboveFeet = box.y + box.h * 0.5 - state.y;
+  const crossingDepth = crossAlongX ? box.w : box.d;
+  const preSpeed = Math.hypot(state.vx, state.vz);
+  const isKong =
+    (preSpeed >= 5.0 || state.sprintBlend >= 0.72) &&
+    (crossingDepth >= 1.15 || heightAboveFeet <= 0.85);
+  const isLazy = !isKong && (heightAboveFeet >= 1.15 || preSpeed < 4.4);
+  const kind: 'speedVault' | 'lazyVault' | 'kongVault' = isKong
+    ? 'kongVault'
+    : isLazy
+      ? 'lazyVault'
+      : 'speedVault';
+  const swingSide: -1 | 1 = state.turnLean < -0.15 ? 1 : -1;
+
+  const surfX = clamp(
+    crossAlongX ? box.x : lerp(state.x, endX, 0.46),
+    box.x - box.w * 0.46,
+    box.x + box.w * 0.46,
+  );
+  const surfZ = clamp(
+    crossAlongX ? lerp(state.z, endZ, 0.46) : box.z,
+    box.z - box.d * 0.46,
+    box.z + box.d * 0.46,
+  );
+
+  state.preVaultSpeed = preSpeed;
+  state.moveState = kind;
   state.isGrounded = false;
   state.crouchToggled = false;
   state.transitionTimer = 0;
-  state.transitionDuration = state.preVaultSpeed >= 4.2 ? 0.44 : 0.52;
+  state.transitionDuration = kind === 'speedVault' ? 0.55 : 0.7;
   state.transitionStart = { x: state.x, y: state.y, z: state.z };
   state.transitionEnd = {
     x: endX,
     y: box.y - box.h * 0.5 + 0.04,
     z: endZ,
   };
+  state.vaultHandTarget = {
+    x: surfX,
+    y: box.y + box.h * 0.5,
+    z: surfZ,
+    side: swingSide,
+    kind,
+  };
   state.stamina = Math.max(0, state.stamina - VAULT_STAMINA_COST);
   state.staminaRegenDelay = 0.25;
-  state.cameraPitchImpulse += 0.06;
-  state.cameraRoll = (Math.random() > 0.5 ? 1 : -1) * 0.02;
+  state.cameraPitchImpulse += kind === 'kongVault' ? 0.085 : 0.06;
+  state.cameraRoll =
+    kind === 'kongVault' ? 0.01 : swingSide * (kind === 'lazyVault' ? 0.045 : 0.03);
   state.shakeTrauma = Math.min(1, state.shakeTrauma + 0.22);
-  state.motionBlurImpulse = Math.min(1, state.motionBlurImpulse + 0.45);
+  state.motionBlurImpulse = Math.min(1, state.motionBlurImpulse + 0.48);
+  events.vaulted = true;
+  events.vaultedVariant = kind;
 }
 
 export function getGroundHeightBelow(
@@ -2122,10 +2851,15 @@ export function getGroundHeightBelow(
   return highestY;
 }
 
+export function isNarrowLedgeBox(box: WorldBox): boolean {
+  return Math.min(box.w, box.d) <= 1.25;
+}
+
 function handleSurfaceTouchdown(
   state: PlayerSimState,
   impactSpeed: number,
   events: PhysicsEvents,
+  narrowSurface = false,
 ): void {
   const dropHeight = Math.max(0, state.fallPeakY - state.y);
   state.fallPeakY = state.y;
@@ -2144,8 +2878,31 @@ function handleSurfaceTouchdown(
     return;
   }
 
-  if (impactSpeed > 4.2) {
-    applyLandingImpact(state, impactSpeed, events);
+  if (isRollingMoveState(state.moveState)) return;
+
+  if (state.rollBufferTimer > 0 && Math.hypot(state.vx, state.vz) >= 5.2) {
+    startDiveRoll(state, events, null);
+    return;
+  }
+
+  if (narrowSurface && dropHeight >= 0.22) {
+    state.balanceCrouchTimer = BALANCE_CROUCH_DURATION;
+  }
+
+  if (dropHeight >= 0.95 || impactSpeed >= 7.2) {
+    state.landingKind = 'hard';
+    state.landingRecoveryTimer = 0.5;
+    state.landingRecoveryDuration = 0.5;
+    events.landedKind = 'hard';
+    state.vx *= 0.55;
+    state.vz *= 0.55;
+    applyLandingImpact(state, Math.max(impactSpeed, 7.2), events);
+  } else if (dropHeight >= 0.22 || impactSpeed > 4.2) {
+    state.landingKind = 'light';
+    state.landingRecoveryTimer = 0.2;
+    state.landingRecoveryDuration = 0.2;
+    events.landedKind = 'light';
+    applyLandingImpact(state, Math.max(impactSpeed, 4.4), events);
   }
 }
 
@@ -2181,6 +2938,10 @@ function resolveWorldCollisions(
       const pMaxY = state.y + playerHeight;
       if (pMaxY <= minY || pMinY >= maxY) continue;
 
+      if (state.moveState === 'diveRoll' && box.id === state.diveClearBoxId) {
+        continue;
+      }
+
       const overlapTop = maxY - pMinY;
       const overlapBottom = pMaxY - minY;
       const distXZ = Math.sqrt(distSq);
@@ -2197,7 +2958,7 @@ function resolveWorldCollisions(
         state.y = maxY;
         state.vy = 0;
         grounded = true;
-        handleSurfaceTouchdown(state, impactSpeed, events);
+        handleSurfaceTouchdown(state, impactSpeed, events, isNarrowLedgeBox(box));
         state.peakFallSpeed = 0;
         continue;
       }
@@ -2385,6 +3146,13 @@ function lerp(a: number, b: number, t: number): number {
 
 function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
+}
+
+function normalizeAngle(rad: number): number {
+  let a = rad;
+  while (a > Math.PI) a -= Math.PI * 2;
+  while (a < -Math.PI) a += Math.PI * 2;
+  return a;
 }
 
 /**

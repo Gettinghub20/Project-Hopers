@@ -69,15 +69,17 @@ import {
   stepTrainingRun,
   type TrainingRunState,
 } from '../game/trainingCourses';
-import type {
-  GameMode,
-  HudSnapshot,
-  InputSnapshot,
-  OptimizationSettings,
-  PlayMode,
-  TouchInputState,
-  TrainingCourseId,
-  WorldId,
+import {
+  isHangingMoveState,
+  isRollingMoveState,
+  type GameMode,
+  type HudSnapshot,
+  type InputSnapshot,
+  type OptimizationSettings,
+  type PlayMode,
+  type TouchInputState,
+  type TrainingCourseId,
+  type WorldId,
 } from '../game/types';
 import { mapMovementStateToClip } from '../game/characterClips';
 import { DIRECTOR_MODE_ENABLED } from '../director/config';
@@ -1002,6 +1004,7 @@ export function GameCanvas({
       if (!br) return;
       br.actorPoolRef = directorActorPool;
       br.activeCameraRef = camera;
+      br.reloadClipsFn = () => world.reloadCharacterClips();
       br.viewportSize = {
         width: Math.max(1, container.clientWidth),
         height: Math.max(1, container.clientHeight),
@@ -2306,7 +2309,14 @@ export function GameCanvas({
         }
 
         // Procedural HD audio & burst particles
-        if (events.jumped) audio.playJump(false);
+        if (events.jumped) {
+          audio.playJump(false);
+          if (sim.jumpKind === 'run') audio.playExertionBreath(0.38);
+        }
+        if (events.startedSkid) {
+          audio.playSkidStop(sim.currentSurface);
+          world.spawnBurst(sim.x, sim.y + 0.06, sim.z, 5);
+        }
         if (events.ledgeJumped) {
           audio.playJump(true);
           world.spawnBurst(sim.x, sim.y + 0.9, sim.z, 8);
@@ -2316,14 +2326,24 @@ export function GameCanvas({
           world.spawnBurst(sim.x, sim.y + 0.1, sim.z, 10);
         }
         if (events.startedRoll) {
-          audio.playRoll();
-          world.spawnBurst(sim.x, sim.y + 0.12, sim.z, 9);
+          audio.playRoll(events.startedDiveRoll);
+          world.spawnBurst(
+            sim.x,
+            sim.y + 0.12,
+            sim.z,
+            events.startedDiveRoll ? 12 : 9,
+          );
         }
         if (sim.moveState === 'sliding' && Math.random() < 0.35) {
           world.spawnBurst(sim.x, sim.y + 0.05, sim.z, 2);
         }
         if (events.landedImpact > 0) {
-          audio.playLanding(events.landedImpact, sim.currentSurface);
+          audio.playLanding(
+            events.landedImpact,
+            sim.currentSurface,
+            events.landedKind === 'hard',
+          );
+          if (events.landedKind === 'hard') audio.playExertionBreath(0.68);
           world.spawnBurst(
             sim.x,
             sim.y,
@@ -2334,6 +2354,17 @@ export function GameCanvas({
         if (events.grabbedLedge) {
           audio.playLedgeGrab();
           world.spawnBurst(sim.x, sim.y + 1.35, sim.z, 6);
+        }
+        if (events.braceScraped) {
+          audio.playBraceScrape();
+        }
+        if (events.startedLedgeHop) {
+          audio.playLedgeHopWindup();
+          world.spawnBurst(sim.x, sim.y + 1.25, sim.z, 5);
+        }
+        if (events.startedDropToHang) {
+          audio.playDropToHang();
+          world.spawnBurst(sim.x, sim.y + 0.08, sim.z, 5);
         }
         if (events.slippedExhausted) {
           audio.playSlipExhausted();
@@ -2353,10 +2384,12 @@ export function GameCanvas({
           world.spawnBurst(sim.x, sim.y + 0.08, sim.z, 5);
         }
         if (events.mantled) {
-          audio.playMantle();
+          audio.playMantle(events.mantleVariant ?? 'fast');
         }
         if (events.vaulted) {
-          audio.playVault();
+          audio.playVault(events.vaultedVariant ?? 'speedVault');
+          const dustPt = sim.vaultHandTarget ?? { x: sim.x, y: sim.y + 0.8, z: sim.z };
+          world.spawnBurst(dustPt.x, dustPt.y + 0.05, dustPt.z, 7);
         }
         if (events.grabbedPipeKind) {
           audio.playPipeGrab(events.grabbedPipeKind);
@@ -2750,23 +2783,36 @@ export function GameCanvas({
           }
         }
 
-        // Lookup physical ledge anchor for hanging / mantling hand-pinning
+        // Lookup physical ledge anchor for hanging / mantling / dropToHang / ledgeHop hand-pinning
         const activeLedgeId =
-          sim.moveState === 'mantling' ? sim.mantleLedgeId : sim.activeLedgeId;
+          sim.moveState === 'mantling'
+            ? sim.mantleLedgeId
+            : sim.moveState === 'dropToHang'
+              ? sim.dropHangLedgeId
+              : sim.moveState === 'ledgeHop'
+                ? sim.ledgeHopTargetId
+                : sim.activeLedgeId;
         const activeLedge = activeLedgeId
           ? activeLedges.find((l) => l.id === activeLedgeId) ?? null
           : null;
         const ledgeAnchor = activeLedge
-          ? getLedgeWorldAnchor(activeLedge, sim.ledgeU)
+          ? getLedgeWorldAnchor(activeLedge, sim.moveState === 'ledgeHop' ? sim.ledgeHopTargetU : sim.ledgeU)
           : null;
 
         // Articulated Mirror's Edge Chest + Shoulder-Locked Arms + Life Behaviors
         const transProg =
-          sim.transitionDuration > 0
-            ? sim.transitionTimer / sim.transitionDuration
-            : 0;
+          sim.moveState === 'ledgeHop'
+            ? sim.ledgeHopPhase === 'windup'
+              ? Math.min(0.32, (sim.ledgeHopTimer / 0.15) * 0.32)
+              : 0.32 +
+                (sim.ledgeHopDuration > 0
+                  ? Math.min(1, sim.transitionTimer / sim.ledgeHopDuration) * 0.68
+                  : 0.68)
+            : sim.transitionDuration > 0
+              ? sim.transitionTimer / sim.transitionDuration
+              : 0;
         const rollProg =
-          sim.moveState === 'rolling'
+          isRollingMoveState(sim.moveState)
             ? computeForwardRollProgress(sim.rollTimer, sim.rollDuration)
             : 0;
 
@@ -2791,7 +2837,15 @@ export function GameCanvas({
           nearGrab: sim.nearGrabbableLedgeId !== null,
           coldFactor,
           rainIntensity: weather.rainIntensity,
+          turnLean: sim.turnLean,
+          skidTimer: sim.skidTimer,
+          landingRecoveryTimer: sim.landingRecoveryTimer,
+          landingKind: sim.landingKind,
+          jumpKind: sim.jumpKind,
+          mantleVariant: sim.mantleVariant,
+          balanceCrouchTimer: sim.balanceCrouchTimer,
           ledgeAnchor,
+          vaultHandTarget: sim.vaultHandTarget,
           dt,
         });
 
@@ -2808,7 +2862,7 @@ export function GameCanvas({
         const moveRatio =
           sim.isGrounded &&
           sim.moveState !== 'sliding' &&
-          sim.moveState !== 'rolling' &&
+          !isRollingMoveState(sim.moveState) &&
           sim.moveState !== 'collapsed' &&
           sim.moveState !== 'dead_splat' &&
           sim.moveState !== 'getting_up'
@@ -2861,10 +2915,10 @@ export function GameCanvas({
             ? Math.sin(totalElapsed * 28.0) * 0.004 * shakeScale
             : 0;
         const hangBreathY =
-          sim.moveState === 'hanging' ? Math.sin(totalElapsed * 2.1) * 0.007 : 0;
+          isHangingMoveState(sim.moveState) ? Math.sin(totalElapsed * 2.1) * 0.007 : 0;
         const slidePitchLift = sim.moveState === 'sliding' ? 0.025 : 0;
         const rollPitchFlip =
-          sim.moveState === 'rolling' ? computeForwardRollPitch(rollProg) : 0;
+          isRollingMoveState(sim.moveState) ? computeForwardRollPitch(rollProg) : 0;
         const splatPitchTilt =
           sim.moveState === 'collapsed' || sim.moveState === 'dead_splat'
             ? -0.09
@@ -2899,7 +2953,7 @@ export function GameCanvas({
         camera.rotation.order = 'YXZ';
         camera.rotation.y = sim.yaw + animOut.camReactionYaw;
         camera.rotation.x =
-          sim.moveState === 'rolling'
+          isRollingMoveState(sim.moveState)
             ? sim.pitch + rollPitchFlip
             : THREE.MathUtils.clamp(
                 sim.pitch -
@@ -2973,7 +3027,7 @@ export function GameCanvas({
         }
         if (staminaWrapRef.current) {
           staminaWrapRef.current.style.opacity =
-            sim.moveState === 'hanging' || stamPct < 99.5 ? '1' : '0';
+            isHangingMoveState(sim.moveState) || stamPct < 99.5 ? '1' : '0';
         }
         if (lowStaminaVignetteRef.current) {
           const danger = Math.max(
@@ -2982,7 +3036,7 @@ export function GameCanvas({
               ? 0.85
               : sim.moveState === 'collapsed'
                 ? 0.52
-                : sim.moveState === 'hanging' && stamPct < 30
+                : isHangingMoveState(sim.moveState) && stamPct < 30
                   ? ((30 - stamPct) / 30) * 0.65
                   : 0,
           );
@@ -3088,11 +3142,11 @@ export function GameCanvas({
             nearGrabPrompt:
               !sim.isGrounded && sim.nearGrabbableLedgeId !== null,
             nearVaultPrompt:
-              sim.moveState !== 'hanging' && sim.nearVaultableBoxId !== null,
+              !isHangingMoveState(sim.moveState) && sim.nearVaultableBoxId !== null,
             nearClimbPrompt: sim.nearClimbableKind,
             activeClimbKind: sim.activeClimbKind,
             canMantlePrompt: Boolean(
-              sim.moveState === 'hanging' && activeLedge?.canMantle,
+              isHangingMoveState(sim.moveState) && activeLedge?.canMantle,
             ),
             canSlidePrompt:
               sim.isGrounded && currHorizSpeed >= 4.65 && sim.slideCooldown <= 0,

@@ -10,9 +10,17 @@ export type MovementState =
   | 'crouching'
   | 'sliding'
   | 'rolling'
+  | 'diveRoll'
   | 'hanging'
+  | 'ledgeCatch'
+  | 'braceHang'
+  | 'ledgeHop'
+  | 'dropToHang'
   | 'mantling'
   | 'vaulting'
+  | 'speedVault'
+  | 'lazyVault'
+  | 'kongVault'
   | 'pipeClimbing'
   | 'pipeSliding'
   | 'ladderClimbing'
@@ -22,6 +30,23 @@ export type MovementState =
   | 'collapsed'
   | 'dead_splat'
   | 'getting_up';
+
+export function isHangingMoveState(state: MovementState): boolean {
+  return state === 'hanging' || state === 'braceHang' || state === 'ledgeCatch';
+}
+
+export function isVaultingMoveState(state: MovementState): boolean {
+  return (
+    state === 'vaulting' ||
+    state === 'speedVault' ||
+    state === 'lazyVault' ||
+    state === 'kongVault'
+  );
+}
+
+export function isRollingMoveState(state: MovementState): boolean {
+  return state === 'rolling' || state === 'diveRoll';
+}
 
 export type ShadowQuality = 'off' | 'low' | 'medium' | 'high';
 export type LightingBudget = 'minimal' | 'balanced' | 'atmospheric';
@@ -270,12 +295,20 @@ export interface PhysicsEvents {
   ledgeJumped: boolean;
   landedImpact: number; // 0..1 normalized impact severity
   grabbedLedge: boolean;
+  braceScraped: boolean;
   slippedExhausted: boolean;
   releasedLedge: boolean;
   mantled: boolean;
+  mantleVariant: 'fast' | 'slow' | null;
   vaulted: boolean;
+  vaultedVariant: 'speedVault' | 'lazyVault' | 'kongVault' | null;
   startedSlide: boolean;
   startedRoll: boolean;
+  startedDiveRoll: boolean;
+  startedSkid: boolean;
+  startedLedgeHop: boolean;
+  startedDropToHang: boolean;
+  landedKind: 'none' | 'light' | 'hard';
   collapsedSplat: boolean;
   deadSplat: boolean;
   gotUp: boolean;
@@ -331,6 +364,14 @@ export interface PlayerSimState {
   isSprinting: boolean;
   onSlopeSteepness: number; // 0 = flat, > 0 = sloped
   currentSurface: SurfaceMaterial;
+  sprintAccelTimer: number;
+  skidTimer: number;
+  turnLean: number;
+  prevYaw: number;
+  jumpKind: 'run' | 'short';
+  landingKind: 'none' | 'light' | 'hard';
+  landingRecoveryTimer: number;
+  landingRecoveryDuration: number;
 
   // Slide state (strictly momentum-gated & non-spammable)
   slideTimer: number;
@@ -339,18 +380,28 @@ export interface PlayerSimState {
   slideDirZ: number;
   slideSpeed: number;
 
-  // Timed parkour breakfall Roll state
+  // Timed parkour breakfall Roll / Dive Roll state
   rollTimer: number;
   rollDuration: number;
   rollCooldown: number;
   rollDirX: number;
   rollDirZ: number;
   rollSpeed: number;
+  rollExitSpeed: number;
+  diveClearBoxId: string | null;
 
   // Active ledge hang state
   activeLedgeId: string | null;
   mantleLedgeId: string | null;
   ledgeU: number; // Offset along ledge tangent
+  ledgeCatchTimer: number;
+  ledgeHopTargetId: string | null;
+  ledgeHopTargetU: number;
+  ledgeHopTimer: number;
+  ledgeHopDuration: number;
+  ledgeHopPhase: 'windup' | 'air';
+  dropHangLedgeId: string | null;
+  dropHangU: number;
   airGrabArmed: boolean; // True once ground jump button is released in air (prevents auto-grab)
   grabbedViaJump: boolean;
   grabReleaseGrace: number;
@@ -361,6 +412,16 @@ export interface PlayerSimState {
   transitionStart: Vec3;
   transitionEnd: Vec3;
   preVaultSpeed: number;
+  preCatchHorizSpeed: number;
+  mantleVariant: 'fast' | 'slow';
+  balanceCrouchTimer: number;
+  vaultHandTarget: {
+    x: number;
+    y: number;
+    z: number;
+    side: -1 | 1;
+    kind: 'speedVault' | 'lazyVault' | 'kongVault';
+  } | null;
 
   // Camera dynamic feedback
   landingDip: number;

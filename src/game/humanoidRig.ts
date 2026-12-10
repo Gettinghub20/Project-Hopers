@@ -10,6 +10,8 @@ import {
   CHARACTER_CLIP_NAMES,
   mapMovementStateToClip,
   type CharacterClipName,
+  type ClipSelectionContext,
+  type EditableClipDef,
 } from './characterClips';
 import { STANDARD_TO_60_BONE } from './eliasModel';
 import type { MovementState } from './types';
@@ -17,6 +19,47 @@ import type { MovementState } from './types';
 export type HumanoidVariant = CharacterVariant;
 export type HumanoidBuildOptions = CharacterRigBuildOptions;
 export type HumanoidRigHandles = CharacterRigHandles;
+
+const NON_LOOPING_CLIPS = new Set<CharacterClipName>([
+  'jump',
+  'jumpShort',
+  'land',
+  'landHard',
+  'roll',
+  'diveRoll',
+  'vault',
+  'speedVault',
+  'lazyVault',
+  'kongVault',
+  'mantle',
+  'mantleSlow',
+  'balanceCrouch',
+  'ledgeCatch',
+  'ledgeHop',
+  'dropToHang',
+  'skidStop',
+  'getUp',
+  'deadSplat',
+]);
+
+const QUICK_FADE_CLIPS = new Set<CharacterClipName>([
+  'roll',
+  'diveRoll',
+  'vault',
+  'speedVault',
+  'lazyVault',
+  'kongVault',
+  'mantle',
+  'mantleSlow',
+  'hang',
+  'braceHang',
+  'ledgeCatch',
+  'ledgeHop',
+  'dropToHang',
+  'landHard',
+  'skidStop',
+  'deadSplat',
+]);
 
 /**
  * Builds a low-poly PS2-era humanoid SkinnedMesh (1,500-3,000 triangles) with a 21-bone Skeleton
@@ -29,14 +72,14 @@ export function buildHumanoidSkinnedRig(
 }
 
 /**
- * AnimationMixer state machine driving the 21 character clips with smooth crossfading,
+ * AnimationMixer state machine driving all 34 character clips with smooth crossfading,
  * locomotion speed blending, and support for post-mixer IK/procedural layering.
  */
 export class HumanoidAnimationController {
   public readonly rig: HumanoidRigHandles;
   public readonly mixer: THREE.AnimationMixer;
-  public readonly clips: Record<CharacterClipName, THREE.AnimationClip>;
-  public readonly actions: Record<CharacterClipName, THREE.AnimationAction>;
+  public clips: Record<CharacterClipName, THREE.AnimationClip>;
+  public actions: Record<CharacterClipName, THREE.AnimationAction>;
   public currentClip: CharacterClipName = 'idle';
 
   constructor(rig: HumanoidRigHandles) {
@@ -47,25 +90,37 @@ export class HumanoidAnimationController {
       rig.isElias60 ? STANDARD_TO_60_BONE : undefined,
     );
     this.actions = {} as Record<CharacterClipName, THREE.AnimationAction>;
+    this.bindActions();
+  }
 
+  private bindActions(): void {
     for (const name of CHARACTER_CLIP_NAMES) {
       const clip = this.clips[name];
       const action = this.mixer.clipAction(clip);
-      const isLoop =
-        name !== 'jump' &&
-        name !== 'land' &&
-        name !== 'roll' &&
-        name !== 'vault' &&
-        name !== 'mantle' &&
-        name !== 'getUp' &&
-        name !== 'deadSplat';
+      const isLoop = !NON_LOOPING_CLIPS.has(name);
       action.loop = isLoop ? THREE.LoopRepeat : THREE.LoopOnce;
       action.clampWhenFinished = !isLoop;
       action.enabled = true;
-      action.setEffectiveWeight(name === 'idle' ? 1 : 0);
+      action.setEffectiveWeight(name === this.currentClip ? 1 : 0);
       action.play();
       this.actions[name] = action;
     }
+  }
+
+  public reloadClips(customClips?: Record<CharacterClipName, EditableClipDef>): void {
+    this.mixer.stopAllAction();
+    for (const name of CHARACTER_CLIP_NAMES) {
+      if (this.clips[name]) {
+        this.mixer.uncacheClip(this.clips[name]);
+      }
+    }
+    this.clips = buildCharacterAnimationClips(
+      this.rig.restPositions,
+      this.rig.isElias60 ? STANDARD_TO_60_BONE : undefined,
+      customClips,
+    );
+    this.actions = {} as Record<CharacterClipName, THREE.AnimationAction>;
+    this.bindActions();
   }
 
   public update(
@@ -75,20 +130,20 @@ export class HumanoidAnimationController {
     sprintBlend: number,
     vy: number,
     timeScale = 1.0,
+    clipCtx?: ClipSelectionContext,
   ): CharacterClipName {
-    const targetClip = mapMovementStateToClip(moveState, horizSpeed, sprintBlend, vy);
+    const targetClip = mapMovementStateToClip(
+      moveState,
+      horizSpeed,
+      sprintBlend,
+      vy,
+      clipCtx,
+    );
 
     if (targetClip !== this.currentClip) {
       const prev = this.actions[this.currentClip];
       const next = this.actions[targetClip];
-      const fadeDuration =
-        targetClip === 'roll' ||
-        targetClip === 'vault' ||
-        targetClip === 'mantle' ||
-        targetClip === 'hang' ||
-        targetClip === 'deadSplat'
-          ? 0.08
-          : 0.16;
+      const fadeDuration = QUICK_FADE_CLIPS.has(targetClip) ? 0.08 : 0.16;
       next.reset();
       next.setEffectiveWeight(1);
       next.play();

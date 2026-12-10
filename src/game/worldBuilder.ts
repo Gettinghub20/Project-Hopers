@@ -56,8 +56,11 @@ import {
 } from './extraction';
 import type { TrainingCourseDef } from './trainingCourses';
 import type { MaterialLibrary, Ps2ShaderUniforms } from './textures';
-import type {
-  ClimbFenceDef,
+import {
+  isHangingMoveState,
+  isRollingMoveState,
+  isVaultingMoveState,
+  type ClimbFenceDef,
   ClimbLadderDef,
   ClimbPipeDef,
   CloudQuality,
@@ -211,10 +214,25 @@ export interface WorldHandles {
     nearGrab: boolean;
     coldFactor?: number;
     rainIntensity?: number;
+    turnLean?: number;
+    skidTimer?: number;
+    landingRecoveryTimer?: number;
+    landingKind?: 'none' | 'light' | 'hard';
+    jumpKind?: 'run' | 'short';
+    mantleVariant?: 'fast' | 'slow';
+    balanceCrouchTimer?: number;
     ledgeAnchor?: { x: number; y: number; z: number; yaw: number } | null;
+    vaultHandTarget?: {
+      x: number;
+      y: number;
+      z: number;
+      side: -1 | 1;
+      kind: 'speedVault' | 'lazyVault' | 'kongVault';
+    } | null;
     itemOverlay?: UpperBodyItemOverlay | null;
     dt: number;
   }) => BodyAnimationOutput;
+  reloadCharacterClips: () => void;
   syncExtractionVisuals: (
     loot: ReadonlyArray<WorldLootItem> | null,
     evacZone: EvacZoneDef | null,
@@ -1400,6 +1418,10 @@ export function buildHorrorWorld(
   let handGetUpBlend = 0;
   let airArmBlend = 0;
   let idleBlend = 0;
+  let handSkidBlend = 0;
+  let handLightLandBlend = 0;
+  let handHardLandBlend = 0;
+  let handBalanceCrouchBlend = 0;
 
   const updateBodyAnimation: WorldHandles['updateBodyAnimation'] = ({
     moveState,
@@ -1422,13 +1444,21 @@ export function buildHorrorWorld(
     nearGrab,
     coldFactor = 0,
     rainIntensity = 0,
+    turnLean = 0,
+    skidTimer = 0,
+    landingRecoveryTimer = 0,
+    landingKind = 'none',
+    jumpKind = 'run',
+    mantleVariant = 'fast',
+    balanceCrouchTimer = 0,
     ledgeAnchor = null,
+    vaultHandTarget = null,
     itemOverlay = null,
     dt,
   }) => {
-    const isHanging = moveState === 'hanging';
+    const isHanging = isHangingMoveState(moveState);
     const isMantling = moveState === 'mantling';
-    const isVaulting = moveState === 'vaulting';
+    const isVaulting = isVaultingMoveState(moveState);
     const isPipeClimb = moveState === 'pipeClimbing';
     const isPipeSlide = moveState === 'pipeSliding';
     const isLadderClimb = moveState === 'ladderClimbing';
@@ -1442,18 +1472,27 @@ export function buildHorrorWorld(
       isLadderSlide ||
       isFenceClimb;
     const isSliding = moveState === 'sliding';
-    const isRolling = moveState === 'rolling';
+    const isRolling = isRollingMoveState(moveState);
     const isCrouching = moveState === 'crouching';
-    const isAirborne = moveState === 'airborne';
+    const isAirborne = moveState === 'airborne' || moveState === 'ledgeHop';
     const isCollapsed = moveState === 'collapsed' || moveState === 'dead_splat';
     const isGettingUp = moveState === 'getting_up';
     const isStandingIdle =
       (moveState === 'grounded' || moveState === 'crouching') && horizSpeed < 0.2;
 
+    const isLedgeHop = moveState === 'ledgeHop';
+    const isDropToHang = moveState === 'dropToHang';
+
     const lerpRate = Math.min(1, 15 * dt);
     handReachBlend = THREE.MathUtils.lerp(
       handReachBlend,
-      isHanging || (isAirborne && nearGrab) ? (isHanging ? 1 : 0.48) : 0,
+      isHanging || isLedgeHop || isDropToHang || (isAirborne && nearGrab)
+        ? isHanging || isDropToHang
+          ? 1
+          : isLedgeHop
+            ? 0.78
+            : 0.48
+        : 0,
       lerpRate,
     );
     handVaultBlend = THREE.MathUtils.lerp(
@@ -1501,6 +1540,32 @@ export function buildHorrorWorld(
       isStandingIdle ? 1 : 0,
       Math.min(1, 6.5 * dt),
     );
+    const isSkidding = moveState === 'grounded' && skidTimer > 0;
+    const isLightLand =
+      moveState === 'grounded' && landingRecoveryTimer > 0 && landingKind === 'light';
+    const isHardLand =
+      moveState === 'grounded' && landingRecoveryTimer > 0 && landingKind === 'hard';
+    handSkidBlend = THREE.MathUtils.lerp(
+      handSkidBlend,
+      isSkidding ? 1 : 0,
+      Math.min(1, 18 * dt),
+    );
+    handLightLandBlend = THREE.MathUtils.lerp(
+      handLightLandBlend,
+      isLightLand ? 1 : 0,
+      Math.min(1, 20 * dt),
+    );
+    handHardLandBlend = THREE.MathUtils.lerp(
+      handHardLandBlend,
+      isHardLand ? 1 : 0,
+      Math.min(1, 18 * dt),
+    );
+    const isBalanceCrouching = moveState === 'grounded' && balanceCrouchTimer > 0;
+    handBalanceCrouchBlend = THREE.MathUtils.lerp(
+      handBalanceCrouchBlend,
+      isBalanceCrouching ? 1 : 0,
+      Math.min(1, 20 * dt),
+    );
 
     const behavior = lifeDirector.update({
       dt,
@@ -1525,17 +1590,29 @@ export function buildHorrorWorld(
     const runSwing = Math.sin(stridePhase) * speedFactor;
     const runSwingOpp = -runSwing;
 
-    // 1. Update 21-bone SkinnedMesh body via AnimationMixer + procedural overlays
+    // 1. Update SkinnedMesh body via AnimationMixer + procedural overlays
     bodyRigHandles.root.position.set(px, py, pz);
+    bodyRigHandles.root.rotation.order = 'YXZ';
     bodyRigHandles.root.rotation.y = yaw;
-    bodyAnim.update(dt, moveState, horizSpeed, sprintBlend, vy);
+    bodyRigHandles.root.rotation.z =
+      moveState === 'grounded' ? THREE.MathUtils.clamp(turnLean, -1, 1) * 0.085 : 0;
+    bodyAnim.update(dt, moveState, horizSpeed, sprintBlend, vy, 1.0, {
+      isSkidStopping: isSkidding,
+      landingRecoveryTimer,
+      landingKind,
+      jumpKind,
+      mantleVariant,
+      balanceCrouchTimer,
+    });
 
-    const chestExpand = 1 + breathWave * 0.016 + behavior.chestScalePulse;
-    bodyRigHandles.bones.chest.scale.set(
-      chestExpand,
-      1,
-      1 + breathWave * 0.024 + behavior.chestScalePulse,
-    );
+    if (!bodyRigHandles.isElias60) {
+      const chestExpand = 1 + breathWave * 0.016 + behavior.chestScalePulse;
+      bodyRigHandles.bones.chest.scale.set(
+        chestExpand,
+        1,
+        1 + breathWave * 0.024 + behavior.chestScalePulse,
+      );
+    }
 
     const smoothChestPitch = stepSpring(
       springChestPitch,
@@ -1611,7 +1688,7 @@ export function buildHorrorWorld(
     const pitchFollow = THREE.MathUtils.clamp(pitch * 0.36, -0.35, 0.42);
     const armSprintLift = sprintBlend * speedFactor;
 
-    // Layer 1: Grounded locomotion (Idle -> Walk -> Mirror's Edge Sprint, low in frame, smooth blend)
+    // Layer 1: Grounded locomotion (Idle -> Walk -> Sprint + turn/skid/landing overlays)
     const groundedArms = computeGroundedArmLocomotion({
       horizSpeed,
       stridePhase,
@@ -1619,6 +1696,10 @@ export function buildHorrorWorld(
       breathWave,
       idleBlend,
       crouchBlend: handCrouchBlend,
+      turnLean,
+      skidBlend: handSkidBlend,
+      lightLandBlend: handLightLandBlend,
+      hardLandBlend: handHardLandBlend,
     });
     // Layer 3 hook (no weapons/gadgets equipped yet, preserves future upper-body socket poses)
     const layeredArms = applyItemLayerOverlay(
@@ -1760,6 +1841,12 @@ export function buildHorrorWorld(
 
     const climbActive = isAnyClimb || isFenceSwing;
 
+    const isDiveRoll = moveState === 'diveRoll';
+    const diveReachPhase =
+      isDiveRoll && rollProgress < 0.36
+        ? Math.sin(THREE.MathUtils.clamp(rollProgress / 0.36, 0, 1) * Math.PI)
+        : 0;
+
     // Target LEFT ARM (in shoulder-anchored world coordinates rotated by player yaw)
     const lTargetPosX = climbActive
       ? climbLPosX
@@ -1767,6 +1854,7 @@ export function buildHorrorWorld(
         behavior.lArmPos[0] +
         flashArmWeight * 0.08 +
         handCollapseBlend * -0.05 +
+        diveReachPhase * -0.02 +
         tremor;
     const lTargetPosY = climbActive
       ? climbLPosY
@@ -1774,25 +1862,73 @@ export function buildHorrorWorld(
         behavior.lArmPos[1] +
         Math.max(0, shimmyAlt) * 0.45 +
         flashArmWeight * 0.03 +
-        handCollapseBlend * 0.05;
+        handCollapseBlend * 0.05 -
+        diveReachPhase * 0.05;
     const lTargetPosZ = climbActive
       ? climbLPosZ
       : layeredArms.left.posZ +
         behavior.lArmPos[2] -
-        handCollapseBlend * 0.08;
+        handCollapseBlend * 0.08 -
+        diveReachPhase * 0.09;
 
     // Two-link armIK solver targets for hanging, mantling (planted push-up), & vaulting (obstacle plant)
     const shimArmShift = Math.sin(shimmyDist * 4.8);
-    const mantleS = THREE.MathUtils.clamp(transitionProgress, 0, 1);
+    const rawMantleS = THREE.MathUtils.clamp(transitionProgress, 0, 1);
+    const mantleS =
+      mantleVariant === 'slow'
+        ? THREE.MathUtils.clamp(rawMantleS + Math.sin(rawMantleS * Math.PI * 2) * 0.06, 0, 1)
+        : rawMantleS;
     const mantleIk = armIK(
       Math.max(-0.22, 0.19 - 0.36 * mantleS),
       0.484 - 1.18 * mantleS,
     );
     const vaultP = THREE.MathUtils.clamp(transitionProgress, 0, 1);
-    const vaultIk = armIK(
-      0.42 - 0.56 * vaultP,
-      0.16 - 0.44 * vaultP,
-    );
+    const defaultVaultIk = armIK(0.42 - 0.56 * vaultP, 0.16 - 0.44 * vaultP);
+    let vaultLeftIk = defaultVaultIk;
+    let vaultRightIk = defaultVaultIk;
+    let vaultLeftWeight = 1;
+    let vaultRightWeight = 1;
+    if (vaultHandTarget) {
+      const fwdX = -Math.sin(yaw);
+      const fwdZ = -Math.cos(yaw);
+      const lFwd = (vaultHandTarget.x - _lShWorld.x) * fwdX + (vaultHandTarget.z - _lShWorld.z) * fwdZ;
+      const rFwd = (vaultHandTarget.x - _rShWorld.x) * fwdX + (vaultHandTarget.z - _rShWorld.z) * fwdZ;
+      const lDy = THREE.MathUtils.clamp(vaultHandTarget.y - _lShWorld.y, -0.45, 0.32);
+      const rDy = THREE.MathUtils.clamp(vaultHandTarget.y - _rShWorld.y, -0.45, 0.32);
+      const lSurfIk = armIK(THREE.MathUtils.clamp(lFwd, 0.08, 0.5), lDy);
+      const rSurfIk = armIK(THREE.MathUtils.clamp(rFwd, 0.08, 0.5), rDy);
+      if (vaultHandTarget.kind === 'speedVault') {
+        if (vaultHandTarget.side === -1) {
+          vaultLeftIk = lSurfIk;
+          vaultRightIk = { sh: -0.3 + vaultP * 0.45, el: 0.96 };
+          vaultRightWeight = 0.45;
+        } else {
+          vaultRightIk = rSurfIk;
+          vaultLeftIk = { sh: -0.3 + vaultP * 0.45, el: 0.96 };
+          vaultLeftWeight = 0.45;
+        }
+      } else if (vaultHandTarget.kind === 'lazyVault') {
+        const insideWeight = Math.sin(THREE.MathUtils.clamp(vaultP / 0.65, 0, 1) * Math.PI);
+        const trailWeight = Math.sin(
+          THREE.MathUtils.clamp((vaultP - 0.28) / 0.62, 0, 1) * Math.PI,
+        );
+        vaultLeftIk = lSurfIk;
+        vaultRightIk = rSurfIk;
+        vaultLeftWeight = 0.4 + insideWeight * 0.6;
+        vaultRightWeight = 0.35 + trailWeight * 0.65;
+      } else {
+        // Kong vault: symmetric two-hand reach -> push off obstacle top
+        const pushBack = Math.max(0, (vaultP - 0.48) / 0.52);
+        vaultLeftIk = armIK(
+          THREE.MathUtils.clamp(lFwd - pushBack * 0.42, -0.18, 0.52),
+          lDy - pushBack * 0.28,
+        );
+        vaultRightIk = armIK(
+          THREE.MathUtils.clamp(rFwd - pushBack * 0.42, -0.18, 0.52),
+          rDy - pushBack * 0.28,
+        );
+      }
+    }
 
     const ikTotalWeight = handReachBlend + handMantleBlend + handVaultBlend;
     const ikAlpha = THREE.MathUtils.clamp(ikTotalWeight, 0, 1);
@@ -1800,34 +1936,44 @@ export function buildHorrorWorld(
     const normMantle = ikTotalWeight > 0.001 ? handMantleBlend / ikTotalWeight : 0;
     const normVault = ikTotalWeight > 0.001 ? handVaultBlend / ikTotalWeight : 0;
 
+    const dropS = THREE.MathUtils.clamp(transitionProgress, 0, 1);
+    const reachArm = isDropToHang
+      ? armIK(
+          THREE.MathUtils.lerp(0.38, 0.19, dropS),
+          THREE.MathUtils.lerp(-0.26, 0.484, Math.pow(dropS, 0.8)),
+        )
+      : isLedgeHop
+        ? armIK(0.32, 0.36)
+        : HANG_ARM;
+
     const ikLeftSh =
-      HANG_ARM.sh * normReach +
+      reachArm.sh * normReach +
       shimArmShift * 0.11 * normReach +
       mantleIk.sh * normMantle +
-      vaultIk.sh * normVault;
+      vaultLeftIk.sh * normVault * vaultLeftWeight;
     const ikLeftEl =
-      HANG_ARM.el * normReach -
+      reachArm.el * normReach -
       shimArmShift * 0.09 * normReach +
       mantleIk.el * normMantle +
-      vaultIk.el * normVault;
+      vaultLeftIk.el * normVault * vaultLeftWeight;
 
     const ikRightSh =
-      HANG_ARM.sh * normReach -
+      reachArm.sh * normReach -
       shimArmShift * 0.11 * normReach +
       mantleIk.sh * normMantle +
-      vaultIk.sh * normVault;
+      vaultRightIk.sh * normVault * vaultRightWeight;
     const ikRightEl =
-      HANG_ARM.el * normReach +
+      reachArm.el * normReach +
       shimArmShift * 0.09 * normReach +
       mantleIk.el * normMantle +
-      vaultIk.el * normVault;
+      vaultRightIk.el * normVault * vaultRightWeight;
 
     const lParkourRotX = climbActive
       ? climbLRotX
       : -0.96 +
         pitchFollow -
         handSlideBlend * 0.32 +
-        handRollBlend * 0.65 +
+        handRollBlend * (0.65 - diveReachPhase * 0.25) +
         airArmBlend * 0.38 +
         handCollapseBlend * 0.36 +
         getUpPress * 0.42;
@@ -1835,6 +1981,7 @@ export function buildHorrorWorld(
       layeredArms.left.rotX +
       pitchFollow * 0.18 +
       flashArmWeight * 0.72 +
+      handBalanceCrouchBlend * 0.24 +
       behavior.lArmRot[0];
     const lBaseRotX = THREE.MathUtils.lerp(lGroundedRotX, lParkourRotX, parkourBlend);
 
@@ -1851,15 +1998,17 @@ export function buildHorrorWorld(
     const lTargetRotZ = climbActive
       ? climbLRotZ
       : layeredArms.left.rotZ +
-        handSlideBlend * 0.25 -
+        handSlideBlend * 0.25 +
+        handBalanceCrouchBlend * 0.18 -
         flashArmWeight * 0.48 +
+        diveReachPhase * 0.14 +
         behavior.lArmRot[2];
 
     const lParkourElb = climbActive
       ? climbLElb
       : 1.12 -
         handSlideBlend * 0.68 +
-        handRollBlend * 0.75 +
+        handRollBlend * (0.75 - diveReachPhase * 1.12) +
         airArmBlend * 0.12;
     const lGroundedElb =
       layeredArms.left.elbowX +
@@ -1874,32 +2023,36 @@ export function buildHorrorWorld(
       ? climbRPosX
       : layeredArms.right.posX +
         behavior.rArmPos[0] +
-        handCollapseBlend * 0.05 -
+        handCollapseBlend * 0.05 +
+        diveReachPhase * 0.02 -
         tremor;
     const rTargetPosY = climbActive
       ? climbRPosY
       : layeredArms.right.posY +
         behavior.rArmPos[1] +
         Math.max(0, -shimmyAlt) * 0.25 +
-        handCollapseBlend * 0.05;
+        handCollapseBlend * 0.05 -
+        diveReachPhase * 0.05;
     const rTargetPosZ = climbActive
       ? climbRPosZ
       : layeredArms.right.posZ +
         behavior.rArmPos[2] -
-        handCollapseBlend * 0.08;
+        handCollapseBlend * 0.08 -
+        diveReachPhase * 0.09;
 
     const rParkourRotX = climbActive
       ? climbRRotX
       : -0.96 +
         pitchFollow -
         handSlideBlend * 0.28 +
-        handRollBlend * 0.65 +
+        handRollBlend * (0.65 - diveReachPhase * 0.25) +
         airArmBlend * 0.38 +
         handCollapseBlend * 0.34 +
         getUpPress * 0.42;
     const rGroundedRotX =
       layeredArms.right.rotX +
       pitchFollow * 0.18 +
+      handBalanceCrouchBlend * 0.24 +
       behavior.rArmRot[0];
     const rBaseRotX = THREE.MathUtils.lerp(rGroundedRotX, rParkourRotX, parkourBlend);
 
@@ -1915,14 +2068,16 @@ export function buildHorrorWorld(
     const rTargetRotZ = climbActive
       ? climbRRotZ
       : layeredArms.right.rotZ -
-        handSlideBlend * 0.22 +
+        handSlideBlend * 0.22 -
+        handBalanceCrouchBlend * 0.18 -
+        diveReachPhase * 0.14 +
         behavior.rArmRot[2];
 
     const rParkourElb = climbActive
       ? climbRElb
       : 1.12 -
         handSlideBlend * 0.64 +
-        handRollBlend * 0.75 +
+        handRollBlend * (0.75 - diveReachPhase * 1.12) +
         airArmBlend * 0.12;
     const rGroundedElb = layeredArms.right.elbowX + behavior.rElbowX;
     const rBaseElb = THREE.MathUtils.lerp(rGroundedElb, rParkourElb, parkourBlend);
@@ -1968,6 +2123,21 @@ export function buildHorrorWorld(
       rxWorld = THREE.MathUtils.lerp(rxWorld, _vecA.x + cosY * 0.22, pull);
       ryWorld = THREE.MathUtils.lerp(ryWorld, _vecA.y - 0.28, pull);
       rzWorld = THREE.MathUtils.lerp(rzWorld, _vecA.z - sinY * 0.22, pull);
+    } else if (vaultHandTarget && handVaultBlend > 0.15) {
+      const plantEnvelope =
+        Math.sin(THREE.MathUtils.clamp(transitionProgress, 0, 1) * Math.PI) *
+        handVaultBlend;
+      const pull = Math.min(0.06, plantEnvelope * 0.055);
+      if (vaultHandTarget.kind === 'kongVault' || vaultHandTarget.side === -1 || vaultHandTarget.kind === 'lazyVault') {
+        lxWorld = THREE.MathUtils.lerp(lxWorld, vaultHandTarget.x - cosY * 0.14, pull);
+        lyWorld = THREE.MathUtils.lerp(lyWorld, vaultHandTarget.y + 0.04, pull);
+        lzWorld = THREE.MathUtils.lerp(lzWorld, vaultHandTarget.z + sinY * 0.14, pull);
+      }
+      if (vaultHandTarget.kind === 'kongVault' || vaultHandTarget.side === 1 || vaultHandTarget.kind === 'lazyVault') {
+        rxWorld = THREE.MathUtils.lerp(rxWorld, vaultHandTarget.x + cosY * 0.14, pull);
+        ryWorld = THREE.MathUtils.lerp(ryWorld, vaultHandTarget.y + 0.04, pull);
+        rzWorld = THREE.MathUtils.lerp(rzWorld, vaultHandTarget.z - sinY * 0.14, pull);
+      }
     }
 
     const lParkourCurl = computeFingerCurlTarget({
@@ -2375,6 +2545,9 @@ export function buildHorrorWorld(
     updateShadowFocus,
     applyLightingAndShadows,
     updateBodyAnimation,
+    reloadCharacterClips: () => {
+      bodyAnim.reloadClips();
+    },
     syncExtractionVisuals,
     syncTrainingGates,
     dispose: () => {

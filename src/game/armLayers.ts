@@ -67,6 +67,10 @@ export function computeGroundedArmLocomotion(params: {
   breathWave: number;
   idleBlend: number;
   crouchBlend: number;
+  turnLean?: number;
+  skidBlend?: number;
+  lightLandBlend?: number;
+  hardLandBlend?: number;
 }): { left: ArmSidePose; right: ArmSidePose; walkWeight: number; sprintWeight: number } {
   const {
     horizSpeed,
@@ -75,6 +79,10 @@ export function computeGroundedArmLocomotion(params: {
     breathWave,
     idleBlend,
     crouchBlend,
+    turnLean = 0,
+    skidBlend = 0,
+    lightLandBlend = 0,
+    hardLandBlend = 0,
   } = params;
 
   // Smooth continuous weights between idle, walk, and sprint (zero popping)
@@ -91,6 +99,8 @@ export function computeGroundedArmLocomotion(params: {
 
   const makeSide = (side: -1 | 1, swing: number): ArmSidePose => {
     const fwdPeak = Math.max(0, swing);
+    // Turning at speed: outside arm swings wider for counterbalance
+    const outsideBoost = side * turnLean > 0 ? Math.min(1, Math.abs(turnLean)) : 0;
 
     // 1) STANDING STILL: arms hang relaxed at sides, hands below frame edge, subtle breathing only
     const standIdlePose: ArmSidePose = {
@@ -122,12 +132,12 @@ export function computeGroundedArmLocomotion(params: {
 
     // 2) WALKING: natural gentle opposite-to-leg swing, low in frame, relaxed fingers
     const standWalkPose: ArmSidePose = {
-      posX: side * 0.012,
+      posX: side * (0.012 + outsideBoost * 0.01),
       posY: -0.028 + fwdPeak * 0.012,
       posZ: -0.01 - swing * 0.014,
-      rotX: -1.4 + swing * 0.24,
+      rotX: -1.4 + swing * (0.24 + outsideBoost * 0.12),
       rotYOffset: -side * 0.1 + swing * -side * 0.05,
-      rotZ: -side * 0.1,
+      rotZ: -side * (0.1 + outsideBoost * 0.05),
       elbowX: 0.36 + fwdPeak * 0.16,
       wristTwist: -side * 0.12,
       fingerCurl: 0.24,
@@ -148,22 +158,90 @@ export function computeGroundedArmLocomotion(params: {
 
     const walkPose = blendArmSidePose(standWalkPose, stealthWalkPose, crouch);
 
-    // 3) SPRINTING (Mirror's Edge reference): arms low & mostly out of frame,
-    //    relaxed forearms swinging opposite legs so open-loose hands drift into lower corners on forward swing
+    // 3) SPRINTING: arms bent ~90 deg, elbows close, loose hands; outside arm pumps wider on turns
     const sprintPose: ArmSidePose = {
-      posX: side * (0.018 - fwdPeak * 0.012),
-      posY: -0.055 + fwdPeak * 0.032,
+      posX: side * (0.018 - fwdPeak * 0.012 + outsideBoost * 0.018),
+      posY: -0.055 + fwdPeak * 0.032 + outsideBoost * 0.012,
       posZ: -0.038 - fwdPeak * 0.028,
-      rotX: -1.32 + swing * 0.44,
+      rotX: -1.32 + swing * (0.44 + outsideBoost * 0.22),
       rotYOffset: -side * (0.16 + fwdPeak * 0.14),
-      rotZ: -side * 0.16,
+      rotZ: -side * (0.16 + outsideBoost * 0.08),
       elbowX: 0.84 + fwdPeak * 0.34,
       wristTwist: -side * 0.22,
       fingerCurl: 0.18, // loose fingers on sprint
     };
 
     const idleToWalk = blendArmSidePose(idlePose, walkPose, walkWeight + sprintWeight);
-    return blendArmSidePose(idleToWalk, sprintPose, sprintWeight);
+    let result = blendArmSidePose(idleToWalk, sprintPose, sprintWeight);
+
+    // 4) SKID STOP OVERLAY: arms spread out and slightly back for braking balance
+    if (skidBlend > 0.001) {
+      result = blendArmSidePose(
+        result,
+        {
+          posX: side * 0.048,
+          posY: -0.02,
+          posZ: -0.018,
+          rotX: -1.12,
+          rotYOffset: -side * 0.26,
+          rotZ: -side * 0.34,
+          elbowX: 0.65,
+          fingerCurl: 0.14,
+        },
+        skidBlend,
+      );
+    }
+
+    // 5) LIGHT LANDING OVERLAY: arms pitch forward to absorb momentum over 0.2s
+    if (lightLandBlend > 0.001) {
+      result = blendArmSidePose(
+        result,
+        {
+          posX: side * 0.014,
+          posY: -0.038,
+          posZ: -0.036,
+          rotX: -1.16,
+          rotYOffset: -side * 0.18,
+          rotZ: -side * 0.12,
+          elbowX: 0.72,
+          fingerCurl: 0.2,
+        },
+        lightLandBlend,
+      );
+    }
+
+    // 6) HARD LANDING OVERLAY: deep crouch, right palm touches ground, left flares out for balance
+    if (hardLandBlend > 0.001) {
+      result = blendArmSidePose(
+        result,
+        side === 1
+          ? {
+              posX: 0.022,
+              posY: -0.095,
+              posZ: -0.056,
+              rotX: -0.78,
+              rotYOffset: -0.2,
+              rotZ: -0.18,
+              elbowX: 0.24,
+              wristTwist: -0.1,
+              fingerCurl: 0.1,
+            }
+          : {
+              posX: -0.044,
+              posY: -0.032,
+              posZ: -0.024,
+              rotX: -1.06,
+              rotYOffset: 0.24,
+              rotZ: 0.28,
+              elbowX: 0.78,
+              wristTwist: 0.14,
+              fingerCurl: 0.18,
+            },
+        hardLandBlend,
+      );
+    }
+
+    return result;
   };
 
   return {

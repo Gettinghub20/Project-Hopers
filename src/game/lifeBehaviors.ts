@@ -1,4 +1,9 @@
-import type { MovementState } from './types';
+import {
+  isHangingMoveState,
+  isRollingMoveState,
+  isVaultingMoveState,
+  type MovementState,
+} from './types';
 
 export interface SpringVar {
   val: number;
@@ -110,18 +115,24 @@ export function computeFingerCurlTarget(params: {
   behaviorCurl: number;
 }): number {
   const { moveState, sprintBlend, nearGrab, behaviorCurl } = params;
-  if (moveState === 'hanging' || moveState === 'mantling') return 0.96;
+  if (
+    isHangingMoveState(moveState) ||
+    moveState === 'mantling' ||
+    moveState === 'dropToHang'
+  ) {
+    return 0.96;
+  }
   if (moveState === 'pipeClimbing' || moveState === 'ladderClimbing' || moveState === 'fenceClimbing') {
     return 0.86;
   }
   if (moveState === 'pipeSliding' || moveState === 'ladderSliding') return 0.38;
   if (moveState === 'fenceSwingOver') return 0.45;
-  if (moveState === 'vaulting') return 0.25;
-  if (moveState === 'airborne' && nearGrab) return 0.14;
+  if (isVaultingMoveState(moveState)) return 0.25;
+  if ((moveState === 'airborne' || moveState === 'ledgeHop') && nearGrab) return 0.14;
   if (moveState === 'collapsed' || moveState === 'dead_splat' || moveState === 'getting_up') {
     return 0.22;
   }
-  if (moveState === 'rolling') return 0.88;
+  if (isRollingMoveState(moveState)) return 0.88;
   const locomotionCurl = 0.26 - sprintBlend * 0.08;
   return Math.max(0.08, Math.min(1, Math.max(locomotionCurl, behaviorCurl * 0.65)));
 }
@@ -181,11 +192,13 @@ export class LifeBehaviorDirector {
       horizSpeed >= 0.35 &&
       horizSpeed < 4.4;
     const isIncapacitated =
-      moveState === 'hanging' ||
+      isHangingMoveState(moveState) ||
+      moveState === 'ledgeHop' ||
+      moveState === 'dropToHang' ||
       moveState === 'mantling' ||
-      moveState === 'vaulting' ||
+      isVaultingMoveState(moveState) ||
       moveState === 'sliding' ||
-      moveState === 'rolling' ||
+      isRollingMoveState(moveState) ||
       moveState === 'collapsed' ||
       moveState === 'dead_splat' ||
       moveState === 'getting_up';

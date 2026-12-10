@@ -546,6 +546,105 @@ test('Pose Editor & Real-World Menu Update: title/main-menu scenes, Pose Library
   assert.equal(bridge.undoStack.length, 1);
 });
 
+import {
+  BUILTIN_DIRECTOR_CLIPS,
+  getAllAvailableClips,
+  getClipDataMap,
+  parseNamedClipJson,
+  resetUserClipOverride,
+  saveUserClipOverride,
+  serializeNamedClip,
+} from './clipLibrary';
+import { CHARACTER_CLIP_NAMES } from '../game/characterClips';
+
+test('Move 0: All 34 .clip.json keyframe files parse cleanly with monotonic tracks and round-trip serialization', () => {
+  assert.equal(BUILTIN_DIRECTOR_CLIPS.length, 34);
+  assert.equal(CHARACTER_CLIP_NAMES.length, 34);
+
+  const byId = new Set(BUILTIN_DIRECTOR_CLIPS.map((c) => c.id));
+  for (const name of CHARACTER_CLIP_NAMES) {
+    assert.ok(byId.has(name), `missing built-in .clip.json for ${name}`);
+  }
+
+  for (const clip of BUILTIN_DIRECTOR_CLIPS) {
+    assert.ok(clip.duration > 0, `clip ${clip.id} must have positive duration`);
+    assert.ok(Object.keys(clip.bones).length > 0, `clip ${clip.id} must have bone tracks`);
+
+    for (const [boneName, track] of Object.entries(clip.bones)) {
+      if (track?.rot) {
+        let prevT = -1;
+        for (const [t, rx, ry, rz] of track.rot) {
+          assert.ok(t >= 0 && t <= clip.duration + 1e-6, `${clip.id}.${boneName}.rot t=${t} out of [0, ${clip.duration}]`);
+          assert.ok(t >= prevT, `${clip.id}.${boneName}.rot timestamps must be monotonic`);
+          assert.ok(Number.isFinite(rx) && Number.isFinite(ry) && Number.isFinite(rz));
+          prevT = t;
+        }
+      }
+      if (track?.posOffset) {
+        let prevT = -1;
+        for (const [t, dx, dy, dz] of track.posOffset) {
+          assert.ok(t >= 0 && t <= clip.duration + 1e-6, `${clip.id}.${boneName}.posOffset t=${t} out of [0, ${clip.duration}]`);
+          assert.ok(t >= prevT, `${clip.id}.${boneName}.posOffset timestamps must be monotonic`);
+          assert.ok(Number.isFinite(dx) && Number.isFinite(dy) && Number.isFinite(dz));
+          prevT = t;
+        }
+      }
+    }
+
+    const serialized = serializeNamedClip(clip);
+    const parsed = parseNamedClipJson(serialized);
+    assert.equal(parsed.ok, true, `clip ${clip.id} failed round-trip parse`);
+  }
+
+  const clipMap = getClipDataMap(false);
+  for (const name of CHARACTER_CLIP_NAMES) {
+    assert.ok(clipMap[name], `clipMap missing ${name}`);
+  }
+});
+
+test('Move 6: Director Clip Editor localStorage overrides update getClipDataMap live and reset cleanly', () => {
+  const store = new Map<string, string>();
+  const prevWindow = (globalThis as { window?: unknown }).window;
+  (globalThis as { window?: unknown }).window = {
+    localStorage: {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        store.set(k, v);
+      },
+      removeItem: (k: string) => {
+        store.delete(k);
+      },
+    },
+  };
+  try {
+    const baseMantle = getAllAvailableClips().find((c) => c.id === 'mantleSlow')!;
+    const modified = {
+      ...baseMantle,
+      duration: 1.32,
+      bones: {
+        ...baseMantle.bones,
+        head: { rot: [[0, -0.45, 0, 0]] as const },
+      },
+    };
+    saveUserClipOverride(modified);
+    const withOverride = getClipDataMap(true);
+    assert.equal(withOverride.mantleSlow.duration, 1.32);
+    assert.equal(withOverride.mantleSlow.bones.head?.rot?.[0]?.[1], -0.45);
+
+    resetUserClipOverride('mantleSlow');
+    const afterReset = getClipDataMap(true);
+    assert.equal(afterReset.mantleSlow.duration, baseMantle.duration);
+  } finally {
+    if (prevWindow === undefined) {
+      delete (globalThis as { window?: unknown }).window;
+    } else {
+      (globalThis as { window?: unknown }).window = prevWindow;
+    }
+  }
+});
+
+
+
 
 
 

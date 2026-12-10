@@ -104,6 +104,7 @@ export interface DirectorRuntimeBridge {
   renderCaptureFn:
     | ((opts: DirectorRenderCaptureOptions) => Promise<{ ok: boolean; note: string }>)
     | null;
+  reloadClipsFn?: (() => void) | null;
   onSceneChangedCallback?: (() => void) | null;
 }
 
